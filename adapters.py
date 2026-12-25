@@ -421,7 +421,7 @@ class Adapter:
         min_results: int = 6,
         max_queries: int = 2,
     ) -> list[Item]:
-        """按候选词顺序检索；仅在首页且主词结果偏少时低成本补充一次并按 uid 去重。"""
+        """按候选词顺序检索；主词结果偏少或当前页为空时优雅回退到下一个核心候选词并按 uid 去重。"""
         raw_queries = list((extra or {}).get("alt_queries") or [])
         if not raw_queries:
             raw_queries = [q]
@@ -435,7 +435,7 @@ class Adapter:
         if not queries:
             queries = [(q or "").strip()]
 
-        limit = 1 if page > 1 else max(1, max_queries)
+        limit = max(1, max_queries)
         out: list[Item] = []
         seen_uid: set[str] = set()
         last_err: Exception | None = None
@@ -943,7 +943,12 @@ class MissAVAdapter(Adapter):
         self.limiter.throttle(self.name, self.interval)
         url = f"https://missav.live/{lang}/search/" + urllib.parse.quote(q, safe="")
         params = {"page": page} if page > 1 else None
-        txt = self.http.get_text(url, params=params)
+        try:
+            txt = self.http.get_text(url, params=params)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         starts = [m.start() for m in re.finditer(r'class="thumbnail group"', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -986,27 +991,62 @@ class MissAVAdapter(Adapter):
         ja = ((tr or {}).get("ja") or "").strip()
         zh_tw = ((tr or {}).get("zh_tw") or "").strip()
 
-        # 番号、非中文或翻页：保持单次精准请求
-        if intent.get("code") or not CJK_RE.search(orig) or page > 1:
+        # 番号或纯非中文：保持单次精准请求（兼容任意 page）
+        if intent.get("code") or not CJK_RE.search(orig):
             return self._search_once(q, page, lang="cn")
 
-        # 中文非番号：优先 /ja/ 获取未经机翻扭曲的原始日文标题与女优名；不足时补充 /cn/ 覆盖中字与繁简标题
+        # 中文非番号：page=1 与 page>=2 使用同一有序候选计划，避免翻页时掉回空查询或错语言
         plan: list[tuple[str, str]] = []
-        if ja:
-            plan.append(("ja", ja))
-        cn_q = orig or zh_tw
-        if cn_q:
-            plan.append(("cn", cn_q))
-        elif zh_tw:
-            plan.append(("cn", zh_tw))
+        seen_plan: set[tuple[str, str]] = set()
+
+        def add_step(lang: str, term: str):
+            t = (term or "").strip()
+            if not t:
+                return
+            key = (lang, t.casefold())
+            if key not in seen_plan:
+                seen_plan.add(key)
+                plan.append((lang, t))
+
+        core_ja = (tr or {}).get("core_ja") or (ja.split() if ja else [])
+        core_zh = (tr or {}).get("core_zh") or []
+        is_title = bool(intent.get("is_title")) or len(core_ja) >= 2
+        ja_pair = " ".join(core_ja[:2]).strip() if len(core_ja) >= 2 else ja
+        ja_single = core_ja[0].strip() if core_ja else ja
+        zh_pair = " ".join(core_zh[:2]).strip() if len(core_zh) >= 2 else (orig if len(orig) <= 10 else "")
+        zh_single = core_zh[0].strip() if core_zh else (orig if len(orig) <= 10 else "")
+
+        if is_title and not intent.get("actresses"):
+            # 长标题/剧情短语：先查核心 2 词日文（/ja/）与核心 2 词中文（/cn/），不足时回退到单核心词（/cn/ 与 /ja/）
+            if ja_pair:
+                add_step("ja", ja_pair)
+            if zh_pair:
+                add_step("cn", zh_pair)
+            if ja_single:
+                add_step("cn", ja_single)
+                add_step("ja", ja_single)
+            if zh_single:
+                add_step("cn", zh_single)
+        else:
+            if ja:
+                add_step("ja", ja)
+                add_step("cn", ja)
+            cn_q = orig or zh_tw
+            if cn_q:
+                add_step("cn", cn_q)
+            elif zh_tw:
+                add_step("cn", zh_tw)
+
         if not plan:
             return self._search_once(q, page, lang="cn")
 
         out: list[Item] = []
         by_uid: dict[str, Item] = {}
         last_err: Exception | None = None
-        for idx, (lang, term) in enumerate(plan[:2]):
+        for idx, (lang, term) in enumerate(plan[:4]):
             if idx > 0 and len(out) >= 8:
+                break
+            if idx >= 3 and out:
                 break
             try:
                 batch = self._search_once(term, page, lang=lang)
@@ -1043,13 +1083,22 @@ class NetflavAdapter(Adapter):
     def _search_once(self, q: str, page: int) -> list[Item]:
         q = (q or "").strip() or "cosplay"
         self.limiter.throttle(self.name, self.interval)
-        txt = self.http.get_text("https://netflav.com/search", params={"type": "title", "keyword": q, "page": page})
+        try:
+            txt = self.http.get_text("https://netflav.com/search", params={"type": "title", "keyword": q, "page": page})
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         raw = _first(r'id="__NEXT_DATA__"[^>]*>(.*?)</script>', txt)
         if not raw:
             return []
         try:
             nd = json.loads(raw)
-            docs = nd["props"]["initialState"]["search"]["docs"]
+            sr = nd["props"]["initialState"]["search"]
+            total_pages = int(sr.get("pages") or 0)
+            if total_pages and page > total_pages:
+                return []
+            docs = sr["docs"]
         except Exception:
             return []
         out, seen = [], set()
@@ -1093,7 +1142,7 @@ class NetflavAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
-        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=2)
+        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=3)
 
 
 class JavHDAdapter(Adapter):
@@ -1112,7 +1161,12 @@ class JavHDAdapter(Adapter):
         self.limiter.throttle(self.name, self.interval)
         slug = urllib.parse.quote(q, safe="")
         url = f"https://www.javhdporn.net/search/{slug}/" if page <= 1 else f"https://www.javhdporn.net/search/{slug}/page/{page}/"
-        txt = self.http.get_text(url)
+        try:
+            txt = self.http.get_text(url)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         starts = [m.start() for m in re.finditer(r'<article\b', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -1135,7 +1189,7 @@ class JavHDAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
-        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=2)
+        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=3)
 
 
 class JavGGAdapter(Adapter):
@@ -1153,7 +1207,12 @@ class JavGGAdapter(Adapter):
         q = (q or "").strip() or "cosplay"
         self.limiter.throttle(self.name, self.interval)
         url = f"https://javgg.net/page/{page}/" if page > 1 else "https://javgg.net/"
-        txt = self.http.get_text(url, params={"s": q})
+        try:
+            txt = self.http.get_text(url, params={"s": q})
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         starts = [m.start() for m in re.finditer(r'class="result-item"', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -1177,7 +1236,7 @@ class JavGGAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
-        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=2)
+        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=3)
 
 
 # =========================================================================== #

@@ -203,6 +203,126 @@ ZH_EN_DICT: dict[str, str] = {
     "时间停止": "time stop",
     "未亡人": "widow",
     "女上司": "female boss",
+    "上司": "boss",
+    "部下": "subordinate",
+    "下属": "subordinate",
+    "后辈": "junior",
+    "前辈": "senior",
+    "出差": "business trip",
+    "出差中": "business trip",
+    "同住": "room sharing",
+    "同房": "room sharing",
+    "合住": "room sharing",
+    "相部屋": "room sharing",
+    "嫂子": "sister in law",
+    "大嫂": "sister in law",
+    "弟妹": "sister in law",
+    "邻居": "neighbor",
+    "隔壁": "next door",
+    "喝醉": "drunk",
+    "喝醉酒": "drunk",
+    "醉酒": "drunk",
+    "酒醉": "drunk",
+    "微醺": "tipsy",
+    "新婚": "newlywed",
+    "新娘": "bride",
+    "姐姐": "older sister",
+    "亲姐": "older sister",
+    "妹妹": "younger sister",
+    "岳母": "mother in law",
+    "丈母娘": "mother in law",
+    "继母": "stepmother",
+    "妈妈": "mother",
+    "公公": "father in law",
+    "家教": "tutor",
+    "家庭教师": "home tutor",
+    "健身": "gym",
+    "教练": "trainer",
+    "酒店": "hotel",
+    "宾馆": "hotel",
+    "旅馆": "inn",
+    "洗澡": "bath",
+    "浴室": "bathroom",
+    "下雨": "rain",
+    "避雨": "rainstorm",
+    "台风": "typhoon",
+    "加班": "overtime",
+    "末班车": "last train",
+    "面试": "interview",
+    "体检": "medical exam",
+    "合租": "share house",
+    "室友": "roommate",
+    "青梅竹马": "childhood friend",
+    "前女友": "ex girlfriend",
+    "前男友": "ex boyfriend",
+    "停电": "blackout",
+    "秘密": "secret",
+    "诱惑": "temptation",
+    "勾引": "seduction",
+    "惩罚": "punishment",
+    "丈夫": "husband",
+    "老公": "husband",
+    "妻子": "wife",
+    "老婆": "wife",
+    "未婚夫": "fiance",
+    "男友": "boyfriend",
+    "男朋友": "boyfriend",
+    "女友": "girlfriend",
+    "女朋友": "girlfriend",
+    "同学": "classmate",
+    "同班": "classmate",
+    "同学会": "class reunion",
+    "表姐": "cousin",
+    "表妹": "cousin",
+    "家政": "housekeeper",
+    "保姆": "housekeeper",
+    "女医生": "female doctor",
+    "医生": "doctor",
+    "美容院": "esthetic",
+    "推拿": "massage",
+    "办公室": "office",
+    "公司": "office",
+    "学校": "school",
+    "教室": "classroom",
+    "图书馆": "library",
+    "更衣室": "locker room",
+    "游泳": "swimming pool",
+    "独处": "alone together",
+    "单独": "alone",
+    "在家": "at home",
+    "看家": "home alone",
+    "偷看": "peeping",
+    "偷窥": "peeping",
+    "偷情": "affair",
+    "通宵": "all night",
+    "一整晚": "all night",
+    "绝伦": "stamina",
+    "敏感": "sensitive",
+    "禁欲": "abstinence",
+    "胁迫": "blackmail",
+    "把柄": "blackmail",
+    "借宿": "stay over",
+    "过夜": "overnight",
+    "睡觉": "sleep",
+    "夜袭": "night crawl",
+    "睡着": "asleep",
+    "约会": "date",
+    "旅行": "trip",
+    "毕业": "graduation",
+    "社团": "club",
+    "便利店": "convenience store",
+    "打工": "part time job",
+    "兼职": "part time job",
+    "房东": "landlord",
+    "快递": "delivery",
+    "维修": "repairman",
+    "闺蜜": "best friend",
+    "合宿": "training camp",
+    "处男": "virgin",
+    "童贞": "virgin",
+    "丰满": "plump",
+    "袭击": "assault",
+    "射精": "cumshot",
     "电车": "train",
     "眼镜": "glasses",
     "辣妹": "gyaru",
@@ -283,6 +403,52 @@ ZH_EN_EXTRA: dict[str, list[str]] = {
     "学生": ["student", "jk"],
     "ol": ["ol", "office"],
     "OL": ["ol", "office"],
+    "女上司": ["boss", "female boss", "supervisor"],
+    "上司": ["boss", "supervisor", "manager"],
+    "部下": ["junior", "subordinate", "coworker"],
+    "下属": ["junior", "subordinate", "coworker"],
+    "出差": ["business trip", "trip"],
+    "同住": ["share room", "shared room", "same room", "room sharing"],
+    "同房": ["share room", "shared room", "same room", "room sharing"],
+    "合住": ["share room", "shared room", "room sharing"],
+    "相部屋": ["share room", "shared room", "same room", "room sharing"],
+    "邻居": ["neighbour", "next door", "neighbor"],
+    "隔壁": ["neighbor", "neighbour", "next door"],
+    "喝醉": ["drunk", "intoxicated", "wasted"],
+    "喝醉酒": ["drunk", "intoxicated"],
+    "醉酒": ["drunk", "intoxicated"],
+    "新婚": ["newlywed", "bride", "wife"],
+    "姐姐": ["sister", "older sister", "big sister"],
+    "妹妹": ["sister", "younger sister", "little sister"],
+    "岳母": ["stepmom", "mother in law", "milf"],
+    "丈母娘": ["stepmom", "mother in law", "milf"],
+    "继母": ["stepmom", "stepmother"],
+    "家教": ["private teacher", "tutor"],
+    "家庭教师": ["tutor", "private teacher"],
+    "健身": ["fitness", "workout", "gym"],
+    "教练": ["coach", "instructor", "trainer"],
+    "旅馆": ["hotel", "inn"],
+    "洗澡": ["shower", "bathroom", "bath"],
+    "浴室": ["bath", "shower", "bathroom"],
+    "下雨": ["rainfall", "rainstorm", "rain"],
+    "避雨": ["rain", "rainstorm", "shelter"],
+    "加班": ["overtime", "office"],
+    "体检": ["checkup", "physical exam", "medical"],
+    "合租": ["roommate", "share house"],
+    "诱惑": ["seduction", "seduce", "temptation"],
+    "勾引": ["seduce", "temptation", "seduction"],
+    "妻子": ["married woman", "housewife", "wife"],
+    "老婆": ["married woman", "housewife", "wife"],
+    "保姆": ["babysitter", "maid", "housekeeper"],
+    "女医生": ["doctor", "female doctor"],
+    "美容院": ["spa", "salon", "massage", "esthetic"],
+    "偷看": ["voyeur", "peeping"],
+    "偷窥": ["voyeur", "peeping"],
+    "偷情": ["cheating", "ntr", "affair"],
+    "通宵": ["until morning", "all night"],
+    "过夜": ["stay over", "overnight"],
+    "睡觉": ["sleeping", "sleep"],
+    "睡着": ["sleeping", "asleep"],
 }
 
 # 中→日高频媒体题材与二次元词典（首项为最常用的日文检索主词）
@@ -368,7 +534,127 @@ ZH_JA_DICT: dict[str, list[str]] = {
     "催眠": ["催眠", "洗脳"],
     "时间停止": ["時間停止", "時止め"],
     "未亡人": ["未亡人", "喪服"],
-    "女上司": ["女上司", "OL"],
+    "女上司": ["女上司", "上司", "OL"],
+    "上司": ["上司", "女上司"],
+    "部下": ["部下", "後輩"],
+    "下属": ["部下", "後輩"],
+    "后辈": ["後輩", "部下"],
+    "前辈": ["先輩"],
+    "出差": ["出張", "出張先"],
+    "出差中": ["出張中", "出張先", "出張"],
+    "同住": ["相部屋", "同棲", "同居"],
+    "同房": ["相部屋"],
+    "合住": ["相部屋", "同居"],
+    "相部屋": ["相部屋"],
+    "嫂子": ["義姉", "兄嫁"],
+    "大嫂": ["義姉", "兄嫁"],
+    "弟妹": ["義妹", "弟嫁"],
+    "邻居": ["隣人", "隣の", "お隣"],
+    "隔壁": ["隣人", "隣の", "隣室"],
+    "喝醉": ["泥酔", "酔っ払い", "酔った", "酩酊"],
+    "喝醉酒": ["泥酔", "酔っ払い", "酔った"],
+    "醉酒": ["泥酔", "酔っ払い", "酩酊"],
+    "酒醉": ["泥酔", "酔っ払い"],
+    "微醺": ["ほろ酔い", "泥酔"],
+    "新婚": ["新婚", "新妻", "若妻"],
+    "新娘": ["花嫁", "新妻"],
+    "姐姐": ["姉", "お姉ちゃん", "お姉さん", "義姉"],
+    "亲姐": ["実姉", "姉"],
+    "妹妹": ["妹", "義妹"],
+    "岳母": ["義母", "母親"],
+    "丈母娘": ["義母", "母親"],
+    "继母": ["義母", "継母"],
+    "妈妈": ["母", "母親", "お母さん", "義母"],
+    "公公": ["義父"],
+    "家教": ["家庭教師"],
+    "家庭教师": ["家庭教師"],
+    "健身": ["ジム", "パーソナルトレーナー", "フィットネス", "筋トレ"],
+    "教练": ["パーソナルトレーナー", "トレーナー", "コーチ"],
+    "酒店": ["ホテル", "ラブホ", "ビジネスホテル"],
+    "宾馆": ["ホテル", "ラブホ"],
+    "旅馆": ["旅館", "ホテル"],
+    "洗澡": ["お風呂", "入浴", "シャワー", "混浴"],
+    "浴室": ["お風呂", "バスルーム", "浴室", "シャワー"],
+    "下雨": ["雨宿り", "大雨", "豪雨", "記録的豪雨"],
+    "避雨": ["雨宿り", "大雨"],
+    "台风": ["台風", "豪雨"],
+    "加班": ["残業", "終電"],
+    "末班车": ["終電", "終電逃し"],
+    "面试": ["面接", "就活"],
+    "体检": ["健康診断", "検診", "身体検査"],
+    "合租": ["シェアハウス", "相部屋", "同居"],
+    "室友": ["ルームメイト", "シェアハウス", "相部屋"],
+    "青梅竹马": ["幼馴染", "幼なじみ"],
+    "前女友": ["元カノ"],
+    "前男友": ["元カレ"],
+    "停电": ["停電"],
+    "秘密": ["秘密", "内緒", "ヒミツ"],
+    "诱惑": ["誘惑", "小悪魔"],
+    "勾引": ["誘惑", "逆ナン"],
+    "惩罚": ["お仕置き", "罰ゲーム", "制裁"],
+    "丈夫": ["夫", "旦那"],
+    "老公": ["旦那", "夫"],
+    "妻子": ["妻", "奥さん", "人妻", "嫁"],
+    "老婆": ["嫁", "妻", "奥さん", "人妻"],
+    "未婚夫": ["婚約者", "彼氏"],
+    "男友": ["彼氏"],
+    "男朋友": ["彼氏"],
+    "女友": ["彼女"],
+    "女朋友": ["彼女"],
+    "同学": ["同級生", "クラスメイト"],
+    "同班": ["同級生", "クラスメイト"],
+    "同学会": ["同窓会"],
+    "表姐": ["いとこ", "従姉"],
+    "表妹": ["いとこ", "従妹"],
+    "家政": ["家政婦", "ハウスキーパー"],
+    "保姆": ["家政婦", "ベビーシッター"],
+    "女医生": ["女医", "医師"],
+    "医生": ["医師", "医者", "女医"],
+    "美容院": ["エステ", "サロン", "マッサージ"],
+    "推拿": ["マッサージ", "整体", "エステ"],
+    "办公室": ["オフィス", "社内", "会社"],
+    "公司": ["会社", "社内", "オフィス"],
+    "学校": ["学校", "学園", "教室"],
+    "教室": ["教室", "学校"],
+    "图书馆": ["図書館"],
+    "更衣室": ["更衣室", "ロッカールーム"],
+    "游泳": ["プール", "水泳", "競泳"],
+    "独处": ["二人きり", "2人きり"],
+    "单独": ["二人きり", "2人きり"],
+    "在家": ["自宅", "お家", "留守番"],
+    "看家": ["留守番"],
+    "偷看": ["覗き", "のぞき", "盗撮"],
+    "偷窥": ["覗き", "のぞき", "盗撮"],
+    "偷情": ["不倫", "浮気", "寝取られ", "密会"],
+    "通宵": ["朝まで", "一晩中"],
+    "一整晚": ["朝まで", "一晩中"],
+    "绝伦": ["絶倫"],
+    "敏感": ["敏感", "感度"],
+    "禁欲": ["禁欲"],
+    "胁迫": ["脅迫", "弱み"],
+    "把柄": ["弱み", "脅迫"],
+    "借宿": ["お泊り", "泊まり", "居候"],
+    "过夜": ["お泊り", "泊まり", "相部屋"],
+    "睡觉": ["睡眠", "夜這い", "添い寝"],
+    "夜袭": ["夜這い"],
+    "睡着": ["睡眠", "寝落ち", "夜這い"],
+    "约会": ["デート", "温泉旅行"],
+    "旅行": ["旅行", "温泉旅行"],
+    "毕业": ["卒業"],
+    "社团": ["部活", "サークル"],
+    "便利店": ["コンビニ"],
+    "打工": ["バイト", "アルバイト"],
+    "兼职": ["バイト", "アルバイト"],
+    "房东": ["大家", "管理人"],
+    "快递": ["宅配", "配達員"],
+    "维修": ["修理", "業者"],
+    "闺蜜": ["親友", "友達"],
+    "合宿": ["合宿"],
+    "处男": ["童貞"],
+    "童贞": ["童貞"],
+    "丰满": ["豊満", "ムチムチ"],
+    "袭击": ["襲う", "夜這い"],
+    "射精": ["射精", "中出し"],
     "电车": ["電車", "痴漢"],
     "眼镜": ["メガネ", "眼鏡"],
     "辣妹": ["ギャル", "黒ギャル"],
@@ -494,6 +780,16 @@ ACTRESS_JA_DICT: dict[str, list[str]] = {
     "凪光": ["凪ひかる", "有栖花あか", "汐世"],
     "有栖花绯": ["有栖花あか", "凪ひかる", "汐世"],
     "中森心心奈": ["中森心々奈"],
+    "小泽玛利亚": ["小澤マリア"],
+    "纱仓真菜": ["紗倉まな"],
+    "铃村爱里": ["鈴村あいり"],
+    "水野朝阳": ["水野朝陽"],
+    "天音真比奈": ["天音まひな"],
+    "冲田杏梨": ["沖田杏梨"],
+    "松岛枫": ["松島かえで"],
+    "樱井莉亚": ["桜井莉亜"],
+    "佐佐木明希": ["佐々木あき"],
+    "宇都宫紫苑": ["宇都宮しをん", "RION", "安齋らら"],
 }
 
 # 女优常用罗马音（用于 JAVHD / 欧美站检索与跨语言打分，不触碰未知 creator_zh）
@@ -555,6 +851,12 @@ ACTRESS_ROMAJI_DICT: dict[str, list[str]] = {
     "未步奈奈": ["Nana Miho"],
     "白峰美羽": ["Miu Shiramine"],
     "凪光": ["Hikaru Nagi"],
+    "小泽玛利亚": ["Maria Ozawa"],
+    "纱仓真菜": ["Mana Sakura"],
+    "铃村爱里": ["Airi Suzumura"],
+    "水野朝阳": ["Asahi Mizuno"],
+    "冲田杏梨": ["Anri Okita"],
+    "佐佐木明希": ["Aki Sasaki"],
 }
 
 # 构建统一大小写/繁简归一查找表（繁体输入同样命中女优/题材词典）
@@ -622,14 +924,66 @@ def _dedup_list(items: list[str]) -> list[str]:
     return out
 
 
+_SPLIT_PUNCT_RE = re.compile(r"(?:\.{2,}|[\s,，、/+|｜;；:：!！?？。…·・~～—–()（）\[\]【】「」『』《》\"'“”‘’])+")
+
+# 明显的中文句子/标题结构虚词（用于区分视频标题/剧情短语与 2-4 字创作者名）
+_TITLE_FUNC_RE = re.compile(
+    r"(?:一个|两个|一名|两名|一起|一次|多次|突然|居然|竟然|的时候|"
+    r"[的被在和与跟给让把了着后前里中为将对向部却竟])"
+)
+
+# 标题正文残片切分停用词（先匹配多字词再匹配单字虚词）
+_STOP_SPLIT_RE = re.compile(
+    r"(?:的时候|竟然被|时候|突然|居然|竟然|一个|两个|一名|两名|一起|一次|多次|"
+    r"不可|发生|非常|十分|特别|真的|完全|一直|不断|不停|疯狂|结果|然后|因为|所以|"
+    r"但是|可是|虽然|而且|或者|以及|已经|正在|为了|由于|之后|之前|以后|以前|"
+    r"里面|外面|旁边|中间|之中|当中|之间|自己|别人|我们|你们|他们|她们|我的|你的|他的|她的|"
+    r"[的地得着了过被把让给在和与跟到从向往对为将里上下前后内外时很太超最更"
+    r"都也又还就才只却竟而并或及于以之所个部位名次我你他她它这那某每])"
+)
+
+# 创作者昵称常见后缀（如“玩偶姐姐”，无虚词且 <=4 字且仅尾字命中亲属/称呼词时保护为整体）
+_CREATOR_SUFFIXES = frozenset({
+    "姐姐", "妹妹", "老师", "妈妈", "学姐", "学妹", "阿姨", "太太", "夫人", "宝宝", "女神", "少女", "小姐",
+})
+
+# 低区分度/泛用剧情词（仍保留在 term_groups 中打分，但提取站内搜索核心 2 词时降低优先级）
+_GENERIC_SEARCH_TERMS = frozenset({
+    "秘密", "单独", "在家", "独处", "看家", "睡觉", "睡着", "袭击", "射精",
+    "中出", "内射", "高潮", "无码", "無碼", "有码", "中字", "中文字幕",
+    "日本", "国产", "國產", "通宵", "一整晚", "敏感", "诱惑", "勾引", "惩罚",
+    "未婚夫", "丈夫", "老公", "男友", "男朋友", "女友", "女朋友", "丰满",
+})
+
+
+def _split_gap(gap: str) -> list[str]:
+    """按虚词/停用词将未命中词典的中文正文残片拆分为 >=2 字的有效实词片段。"""
+    out: list[str] = []
+    for part in _STOP_SPLIT_RE.split(gap):
+        p = part.strip()
+        if not p:
+            continue
+        if len(p) >= 2:
+            out.append(p)
+    return out
+
+
 def _terms(text: str):
-    """按词典拆分完整复合词（支持题材+女优组合）；只命中部分的名字原样保留。"""
-    for word in re.split(r"[\s,，、/+]+", text):
+    """按词典与标题结构智能拆词：
+    - 精确女优名返回 'actress'；
+    - 词典全覆盖复合词拆分返回 'actress'/'dict'；
+    - 含虚词、长度>=5 或内嵌词典词的标题/剧情短语抽词典词并切分实词残片为 'phrase'；
+    - 2-4 字无虚词创作者昵称（如“柚子猫”“玩偶姐姐”）保持整体为 'unknown'。
+    """
+    for word in _SPLIT_PUNCT_RE.split(text):
         if not word:
             continue
         wl = word.lower()
         if wl in _ACTRESS_LC:
             yield word, "actress"
+            continue
+        if word.startswith("@"):
+            yield word, "unknown"
             continue
         matches = list(_DICT_PATTERN.finditer(word))
         if matches and sum(len(m[0]) for m in matches) == len(word):
@@ -637,8 +991,69 @@ def _terms(text: str):
                 tok = m[0]
                 tl = tok.lower()
                 yield tok, ("actress" if tl in _ACTRESS_LC else "dict")
-        else:
-            yield word, "unknown"
+            continue
+        if CJK_RE.search(word):
+            cjk_len = len(CJK_RE.findall(word))
+            has_func = bool(_TITLE_FUNC_RE.search(word))
+            is_creator_nick = (
+                not has_func
+                and cjk_len <= 4
+                and len(matches) == 1
+                and matches[0].end() == len(word)
+                and matches[0].group(0) in _CREATOR_SUFFIXES
+            )
+            if not is_creator_nick and (has_func or cjk_len >= 5 or bool(matches)):
+                emitted: list[tuple[str, str]] = []
+                pos = 0
+                for m in matches:
+                    if m.start() > pos:
+                        for frag in _split_gap(word[pos:m.start()]):
+                            emitted.append((frag, "phrase"))
+                    tok = m[0]
+                    tl = tok.lower()
+                    emitted.append((tok, "actress" if tl in _ACTRESS_LC else "dict"))
+                    pos = m.end()
+                if pos < len(word):
+                    for frag in _split_gap(word[pos:]):
+                        emitted.append((frag, "phrase"))
+                if emitted:
+                    for item in emitted:
+                        yield item
+                else:
+                    yield word, "phrase"
+                continue
+        yield word, "unknown"
+
+
+def _is_short_creator_zh(word: str, in_title_query: bool, zone: str) -> bool:
+    """判断未知中文 token 是否属于真正的短创作者名（而非标题/剧情词）。"""
+    if zone == "jav" or in_title_query:
+        return False
+    if not (CJK_RE.search(word) or KANA_RE.search(word)):
+        return False
+    if _TITLE_FUNC_RE.search(word):
+        return False
+    cjk_len = len(CJK_RE.findall(word))
+    if cjk_len > 0:
+        return 2 <= cjk_len <= 4
+    return 2 <= len(word) <= 6
+
+
+def _term_priority(meta: dict) -> int:
+    """为提取站内核心检索词（2-3 词）计算区分度权重。"""
+    orig = meta.get("orig") or ""
+    tag = meta.get("tag") or ""
+    if tag == "actress" or meta.get("is_name"):
+        return 100
+    if tag == "dict":
+        if orig in _GENERIC_SEARCH_TERMS or orig.lower() in _GENERIC_SEARCH_TERMS:
+            return 25
+        ja_list = meta.get("ja") or []
+        ja_first = ja_list[0] if ja_list else ""
+        return 70 + (10 if len(ja_first) >= 2 else 0) + (5 if len(orig) >= 3 else 0)
+    if tag == "phrase":
+        return 55 if 2 <= len(orig) <= 4 else 35
+    return 50
 
 
 class AutoTranslator:
@@ -713,7 +1128,7 @@ class AutoTranslator:
                     mapped[item] = item
         return [mapped.get(t, t) if t else "" for t in cleaned]
 
-    def expand_query(self, q: str, enabled: bool = True, need_ja: bool = False) -> dict:
+    def expand_query(self, q: str, enabled: bool = True, need_ja: bool = False, zone: str = "all") -> dict:
         orig = (q or "").strip()
         text = unicodedata.normalize("NFKC", orig)
         match = JAV_CODE_RE.search(text)
@@ -721,26 +1136,67 @@ class AutoTranslator:
         extra = (text[:match.start()] + " " + text[match.end():]).strip() if match else text
         tokens = list(_terms(extra))
 
+        has_cjk = bool(CJK_RE.search(text))
+        cjk_total = len(CJK_RE.findall(extra))
         actresses = [w for w, tag in tokens if tag == "actress"]
-        unknown_names = [w for w, tag in tokens if tag == "unknown" and (CJK_RE.search(w) or KANA_RE.search(w))]
-        names = _dedup_list(actresses + unknown_names)
+        handles = [w for w, _ in tokens if w.startswith("@")]
+
+        # 判断是否属于标题/剧情短语（绝不把标题短语判成 creator_zh / is_name）
+        is_title_query = bool(
+            has_cjk
+            and not code
+            and (
+                bool(_TITLE_FUNC_RE.search(extra))
+                or any(tag == "phrase" for _, tag in tokens)
+                or (cjk_total >= 5 and not actresses and len(tokens) >= 2)
+                or (cjk_total >= 6 and not actresses)
+                or len(tokens) >= 3
+            )
+        )
+
+        unknown_names = [
+            w for w, tag in tokens
+            if tag == "unknown" and _is_short_creator_zh(w, is_title_query, zone)
+        ]
+        names = _dedup_list(actresses + handles + unknown_names)
 
         if not text:
             kind = "empty"
         elif code:
             kind = "jav_code"
-        elif names or "@" in text:
+        elif names:
             kind = "creator_zh"
-        elif CJK_RE.search(text):
+        elif is_title_query:
+            kind = "title_zh"
+        elif has_cjk:
             kind = "general_zh"
         elif re.fullmatch(r"[a-zA-Z][\w.-]*", text) and text.casefold() not in _EN_WORDS:
             kind = "creator_en"
         else:
             kind = "general_en"
 
-        has_cjk = bool(CJK_RE.search(text))
         translate = enabled and has_cjk and not code
         zh_tw = to_traditional(orig) if has_cjk else orig
+
+        # 并行预取需要按需日译的残片与完整标题（避免串行 GTX 拖慢响应）
+        gtx_ja_map: dict[str, str] = {}
+        full_ja = ""
+        if translate and need_ja:
+            to_ja: list[str] = []
+            for word, tag in tokens:
+                if tag in ("phrase", "unknown") and CJK_RE.search(word) and not word.startswith("@"):
+                    if word not in unknown_names and len(to_ja) < 3:
+                        to_ja.append(word)
+            want_full_ja = (is_title_query or cjk_total >= 5) and len(orig) <= 80
+            if want_full_ja:
+                to_ja.append(orig)
+            if to_ja:
+                ja_outs = self.translate_batch(to_ja, tl="ja")
+                for src, dst in zip(to_ja, ja_outs):
+                    if dst and dst != src:
+                        gtx_ja_map[src] = dst
+                if want_full_ja:
+                    full_ja = gtx_ja_map.get(orig, "")
 
         term_groups: list[list[str]] = []
         term_meta: list[dict] = []
@@ -749,7 +1205,7 @@ class AutoTranslator:
 
         if code:
             term_groups.append([code])
-            term_meta.append({"orig": code, "zh_tw": [], "ja": [], "en": [], "is_name": False})
+            term_meta.append({"orig": code, "zh_tw": [], "ja": [], "en": [], "is_name": False, "tag": "code"})
 
         for word, tag in tokens:
             wl = word.lower()
@@ -786,10 +1242,10 @@ class AutoTranslator:
                     ja_primary = word
                     en_primary = word
             else:
-                # 严格保护未知 creator_zh（如“柚子猫”），绝对不通过 GTX 直译为英文！
+                # 严格保护未知短创作者名（如“柚子猫”“玩偶姐姐”），绝对不通过 GTX 直译为英文！
                 en_primary = word
                 if translate and need_ja and CJK_RE.search(word) and not word.startswith("@"):
-                    gtx_ja = self._gtx(word, "ja")
+                    gtx_ja = gtx_ja_map.get(word, "")
                     if gtx_ja and gtx_ja != word:
                         ja_list = [gtx_ja]
                         ja_primary = gtx_ja
@@ -800,24 +1256,56 @@ class AutoTranslator:
 
             group = _dedup_list([word, *tw_list, *ja_list, *en_list])
             if group not in term_groups:
+                is_strict_name = bool(
+                    tag == "actress"
+                    or word.startswith("@")
+                    or word in unknown_names
+                )
                 term_groups.append(group)
                 term_meta.append({
                     "orig": word,
                     "zh_tw": _dedup_list([t for t in tw_list if t.casefold() != word.casefold()]),
                     "ja": _dedup_list([t for t in ja_list if t.casefold() != word.casefold()]),
                     "en": _dedup_list([t for t in en_list if t.casefold() != word.casefold()]),
-                    "is_name": word in names or word.startswith("@"),
+                    "is_name": is_strict_name,
+                    "tag": tag,
+                    "ja_primary": ja_primary,
+                    "en_primary": en_primary,
                 })
 
             en_parts.append(en_primary)
             if ja_primary:
                 ja_parts.append(ja_primary)
 
-        en_query = " ".join(en_parts).strip() if translate else orig
-        ja_query = " ".join(ja_parts).strip() if (translate and ja_parts) else ""
+        # 为多词标题/剧情短语提炼最具区分度的核心检索词（避免拿 15 字整句直搜导致 0 结果）
+        ranked_metas = sorted(
+            [m for m in term_meta if m.get("tag") != "code"],
+            key=_term_priority,
+            reverse=True,
+        )
+        core_ja_tokens = _dedup_list([m.get("ja_primary") or "" for m in ranked_metas if m.get("ja_primary")])
+        core_zh_tokens = _dedup_list([m.get("orig") or "" for m in ranked_metas if m.get("orig")])
+        core_en_tokens = _dedup_list([
+            m.get("en_primary") or "" for m in ranked_metas
+            if m.get("en_primary") and m.get("en_primary").isascii()
+        ])
+
+        if translate and len(core_ja_tokens) >= 3:
+            ja_query = " ".join(core_ja_tokens[:2]).strip()
+        else:
+            ja_query = " ".join(_dedup_list(ja_parts)).strip() if (translate and ja_parts) else ""
+        if translate and len(en_parts) >= 4 and core_en_tokens:
+            en_query = " ".join(core_en_tokens[:3]).strip()
+        else:
+            en_query = " ".join(_dedup_list(en_parts)).strip() if translate else orig
+
         # 无任何日文映射且未启用按需日译时，避免无意义地复制纯非日文原词
         if not need_ja and ja_query == orig and not any(m["ja"] for m in term_meta):
             ja_query = ""
+
+        full_phrases: list[str] = []
+        if has_cjk and not code and (is_title_query or cjk_total >= 4 or len(term_groups) >= 2):
+            full_phrases = _dedup_list([orig, zh_tw, full_ja])
 
         intent = {
             "type": kind,
@@ -827,15 +1315,21 @@ class AutoTranslator:
             "term_meta": term_meta,
             "names": names,
             "actresses": actresses,
+            "is_title": is_title_query,
+            "full_phrases": full_phrases,
         }
         used = bool((en_query and en_query != orig) or (ja_query and ja_query != orig))
         return {
             "orig": orig,
             "en": en_query or orig,
             "ja": ja_query,
+            "full_ja": full_ja,
             "zh_tw": zh_tw,
             "used": used,
             "term_groups": term_groups,
+            "core_ja": core_ja_tokens[:3],
+            "core_zh": core_zh_tokens[:3],
+            "core_en": core_en_tokens[:3],
             "intent": intent,
         }
 
@@ -843,7 +1337,7 @@ class AutoTranslator:
     translate_query = expand_query
 
     def queries_for_source(self, source_name: str, trans: dict, zone: str = "all") -> list[str]:
-        """按数据源语言特性返回有序候选检索词（最多保留主词 + 补充词）。"""
+        """按数据源语言特性返回有序候选检索词（长标题自动降维为核心 2 词/单核心词优雅回退）。"""
         intent = trans["intent"]
         orig = trans["orig"]
         if intent["code"]:
@@ -855,6 +1349,20 @@ class AutoTranslator:
         ja = (trans.get("ja") or "").strip()
         zh_tw = (trans.get("zh_tw") or "").strip()
         has_cjk = bool(CJK_RE.search(orig))
+        is_title = bool(intent.get("is_title"))
+        core_ja = trans.get("core_ja") or (ja.split() if ja else [])
+        core_zh = trans.get("core_zh") or []
+        core_en = trans.get("core_en") or []
+
+        ja_pair = " ".join(core_ja[:2]).strip()
+        ja_single = core_ja[0].strip() if core_ja else ""
+        ja_second = core_ja[1].strip() if len(core_ja) >= 2 else ""
+        zh_pair = " ".join(core_zh[:2]).strip()
+        zh_single = core_zh[0].strip() if core_zh else ""
+        en_pair = " ".join(core_en[:2]).strip() or (en if en.isascii() else "")
+        en_single = core_en[0].strip() if core_en else ""
+        short_orig = orig if len(orig) <= 10 else ""
+        short_tw = zh_tw if len(zh_tw) <= 10 else ""
 
         if source_name == "e621":
             return [" ".join(en.split()[:2]) if en.isascii() else en]
@@ -863,26 +1371,33 @@ class AutoTranslator:
 
         if has_cjk:
             if source_name == "missav":
-                # MissAV /ja/ 保留原始日文标题与女优名；/cn/ 覆盖中字与繁简标题
+                if is_title or len(core_ja) >= 2:
+                    return _dedup_list([ja_pair, ja_single, zh_pair, ja_second, zh_single, short_orig, short_tw])
                 return _dedup_list([ja, zh_tw, orig])
             if source_name == "netflav":
+                # Netflav 支持 2 词日文/中文与单核心词，但长整句容易 0 结果
+                if is_title or len(core_ja) >= 2:
+                    return _dedup_list([ja_pair, ja_single, zh_pair, zh_single, short_tw, short_orig])
                 cands = [ja] if ja else []
-                # Netflav type=title 为严格子串匹配，多词日文无结果时退到最具体的单个日文词
                 ja_tokens = ja.split() if ja else []
                 if len(ja_tokens) >= 2:
                     cands.append(ja_tokens[-1])
                 cands.extend([zh_tw, orig])
                 return _dedup_list(cands)
             if source_name == "javgg":
+                if is_title or len(core_ja) >= 2:
+                    return _dedup_list([ja_pair, en_pair, ja_single, en_single, zh_pair, short_orig])
                 return _dedup_list([ja, en, zh_tw, orig])
             if source_name == "javhd":
                 if intent.get("actresses"):
-                    return _dedup_list([en, ja, orig])
+                    return _dedup_list([en_pair or en, ja_pair or ja, ja_single, short_orig or orig])
+                if is_title or len(core_ja) >= 2:
+                    return _dedup_list([ja_pair, en_pair, ja_single, en_single, short_orig])
                 return _dedup_list([ja, en, orig])
             if source_name == "iwara":
                 if zone == "anime3d":
-                    return _dedup_list([ja, en, orig])
-                return _dedup_list([en, ja])
+                    return _dedup_list([ja_pair or ja, en_pair or en, ja_single, short_orig or orig])
+                return _dedup_list([en_pair or en, ja_pair or ja])
 
         if source_name in ORIGINAL_SOURCES:
             return [orig]

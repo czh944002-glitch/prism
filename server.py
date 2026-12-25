@@ -58,7 +58,7 @@ from player_resolver import (  # noqa: E402
     rewrite_m3u8,
 )
 from tg_client import TelegramJiSouManager, mask_proxy  # noqa: E402
-from translator import AutoTranslator, JAV_CODE_RE, normalize_code  # noqa: E402
+from translator import AutoTranslator, JAV_CODE_RE, normalize_code, to_traditional  # noqa: E402
 import subtitle_engine  # noqa: E402
 
 DEFAULT_CONFIG = {
@@ -301,9 +301,60 @@ def _compile_matchers(intent: dict) -> list[dict]:
 
 _SUB = re.compile(r"中字|中文(?:字|硬|软)幕|中国語字幕|chinese sub(?:title)?s?\b", re.I)
 _CJK_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+_CJK_KANA_RUN_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]+")
 _QUALITY = re.compile(r"\b(4k|uhd|2160p|1080p|720p|480p|fhd|hd)\b", re.I)
 _RESOLUTION = {"4k": 2160, "uhd": 2160, "2160p": 2160, "1080p": 1080, "fhd": 1080,
                "720p": 720, "hd": 720, "480p": 480}
+
+
+def _cjk_bigrams(text: str) -> set[str]:
+    """提取繁简归一后的中日汉字/假名双字组集合，用于长标题局部重合计算。"""
+    if not text:
+        return set()
+    norm = to_traditional(unicodedata.normalize("NFKC", text))
+    out: set[str] = set()
+    for run in _CJK_KANA_RUN_RE.findall(norm):
+        if len(run) >= 2:
+            for i in range(len(run) - 1):
+                out.add(run[i : i + 2])
+    return out
+
+
+def _title_similarity(intent: dict, raw_title: str, raw_snippet: str) -> float:
+    """计算候选标题/简介与用户原始或日译标题短语的重叠相似度（0.0~1.0）。"""
+    phrases = intent.get("full_phrases") or []
+    if not phrases or intent.get("code"):
+        return 0.0
+    cand_raw = f"{raw_title} {raw_snippet}".strip()
+    if not cand_raw or not _CJK_KANA_RE.search(cand_raw):
+        return 0.0
+    cand_norm = to_traditional(unicodedata.normalize("NFKC", cand_raw)).casefold()
+    cand_compact = "".join(_CJK_KANA_RUN_RE.findall(cand_norm))
+    if len(cand_compact) < 4:
+        return 0.0
+    t_bg = _cjk_bigrams(cand_norm)
+    if len(t_bg) < 3:
+        return 0.0
+    best = 0.0
+    for phrase in phrases:
+        if not phrase:
+            continue
+        p_norm = to_traditional(unicodedata.normalize("NFKC", phrase)).casefold()
+        p_compact = "".join(_CJK_KANA_RUN_RE.findall(p_norm))
+        if len(p_compact) >= 4 and p_compact in cand_compact:
+            return 1.0
+        q_bg = _cjk_bigrams(p_norm)
+        if len(q_bg) < 3:
+            continue
+        inter = len(q_bg & t_bg)
+        if inter < 2:
+            continue
+        cov_q = inter / len(q_bg)
+        cov_min = (inter / min(len(q_bg), len(t_bg))) if inter >= 3 else 0.0
+        sim = max(cov_q, cov_min)
+        if sim > best:
+            best = sim
+    return min(1.0, best)
 
 
 @dataclass
@@ -316,19 +367,35 @@ class Candidate:
     sub_zh: bool
     resolution: int
     reason: str
+    title_sim: float = 0.0
 
 
-def _format_match_reason(code_hit: str, hits: list[tuple[str, str]], total_terms: int, has_patterns: bool) -> str:
+def _format_match_reason(
+    code_hit: str,
+    hits: list[tuple[str, str]],
+    total_terms: int,
+    has_patterns: bool,
+    is_title: bool = False,
+    title_sim: float = 0.0,
+) -> str:
     if code_hit:
         extra = [lbl for _, lbl in hits]
         suffix = (" · " + " · ".join(extra)) if extra else ""
         return f"命中 番号 {code_hit}{suffix}"
     if not hits:
+        if title_sim >= 0.40:
+            return f"标题相似命中({int(round(title_sim * 100))}%)"
         return "兜底结果" if has_patterns else "站内推荐"
     langs = {lang for lang, _ in hits}
     labels = [lbl for _, lbl in hits]
-    joined = " · ".join(labels)
+    joined = (" · ".join(labels[:5]) + f" 等{len(labels)}词") if len(labels) > 5 else " · ".join(labels)
     full = total_terms >= 2 and len(hits) >= total_terms
+    if is_title:
+        if title_sim >= 0.40:
+            return f"标题匹配({int(round(title_sim * 100))}%): {joined}"
+        if full:
+            return f"全词标题匹配: {joined}"
+        return f"标题匹配: {joined}"
     if full:
         if "ja" in langs:
             return f"全词命中(含日文): {joined}"
@@ -395,10 +462,12 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
         if freq:
             tf[idx] = freq
             hits.append((matched_lang or "orig", matched_alias or term))
-        elif strict and (matcher["is_name"] or term in intent.get("names", []) or term.startswith("@")):
+        elif strict and (matcher["is_name"] or term.startswith("@")):
             return None
 
-    if intent["type"] != "empty" and not tf:
+    title_sim = _title_similarity(intent, it.title, it.snippet or "") if intent.get("full_phrases") else 0.0
+
+    if intent["type"] != "empty" and not tf and title_sim < 0.40:
         if strict or zone == "jav":
             return None
 
@@ -412,12 +481,15 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
     key = "title:" + canonical if canonical else it.uid
     if code:
         key = "code:" + code
-    reason = _format_match_reason(code_hit, hits, len(matchers), bool(matchers))
+    reason = _format_match_reason(
+        code_hit, hits, len(matchers), bool(matchers),
+        is_title=bool(intent.get("is_title")), title_sim=title_sim,
+    )
     text_blob = f"{title} {labels} {snippet}"
     cjk_units = len(_CJK_KANA_RE.findall(text_blob)) // 2
     length = max(1, len(text_blob.split()) + cjk_units)
     return Candidate(it, key, tf, length, quality / (60 + rank), sub,
-                     max([it.height or 0, *resolutions]), reason)
+                     max([it.height or 0, *resolutions]), reason, title_sim=title_sim)
 
 
 def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: str,
@@ -426,9 +498,9 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     rows = [row for n in names for row in per_source.get(n, [])]
     if not rows:
         return [], 0
-    # 专区强相关：专区检索存在有效命中时，彻底过滤 0 命中噪音结果
+    # 专区强相关：专区检索存在有效命中（词项或标题相似度达标）时，彻底过滤 0 命中噪音结果
     if zone != "all" and intent.get("type") != "empty":
-        matched_rows = [r for r in rows if r.terms]
+        matched_rows = [r for r in rows if r.terms or r.title_sim >= 0.40]
         if matched_rows:
             rows = matched_rows
     groups = {}
@@ -439,14 +511,21 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     avg = sum(r.length for r in rows) / len(rows)
     idf = {t: math.log1p((len(rows) - count + .5) / (count + .5)) for t, count in df.items()}
     term_count = max(1, len(intent["terms"]))
+    is_title = bool(intent.get("is_title"))
+    effective_denom = min(term_count, 4) if (is_title and term_count >= 4) else term_count
 
     def relevance(r):
         if not r.terms:
+            if r.title_sim >= 0.40:
+                return 52.0 * r.title_sim + 18.0
             return 0.0
         # BM25 长度归一化，覆盖率主导，避免高频单词压过多词命中。
         k = 1.2 * (.25 + .75 * r.length / avg)
         bm25 = sum(idf[t] * f * 2.2 / (f + k) for t, f in r.terms.items())
-        return 68 * len(r.terms) / term_count + 20 * bm25 / (1 + bm25)
+        base = 68.0 * min(1.0, len(r.terms) / effective_denom) + 20.0 * bm25 / (1 + bm25)
+        if r.title_sim >= 0.25:
+            base += 22.0 * r.title_sim
+        return base
 
     def link(r):
         it = r.item
@@ -456,7 +535,10 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
 
     merged = []
     for copies in groups.values():
-        copies.sort(key=lambda r: (bool(r.terms), r.sub_zh, r.resolution, relevance(r), r.rrf), reverse=True)
+        copies.sort(
+            key=lambda r: (bool(r.terms) or r.title_sim >= 0.40, r.sub_zh, r.resolution, relevance(r), r.rrf),
+            reverse=True,
+        )
         best = copies[0]
         item = best.item
         # 每个来源最多贡献一次倒数排名。合并多站证据，但不让热榜压过词项。
@@ -464,7 +546,8 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
         for r in copies:
             votes[r.item.source] = max(votes.get(r.item.source, 0), r.rrf)
         rrf = sum(votes.values())
-        score = min(100, relevance(best) + 12 * min(1, 45 * rrf)) if best.terms else 0
+        has_hit = bool(best.terms) or best.title_sim >= 0.40
+        score = min(100, relevance(best) + 12 * min(1, 45 * rrf)) if has_hit else 0
         card = item.to_dict()
         card.update(link(best), score=round(score, 2), match_reason=best.reason,
                     alternatives=[link(r) for r in copies[1:]])
@@ -619,7 +702,7 @@ def search_events(qs: dict, stream: bool = True):
     adapters = STATE.adapters
     zone = _detect_zone(qs, adapters)
     need_ja = zone in ("jav", "anime3d")
-    tr = STATE.translator.expand_query(query, enabled=auto, need_ja=need_ja)
+    tr = STATE.translator.expand_query(query, enabled=auto, need_ja=need_ja, zone=zone)
     intent = tr["intent"]
     names = _sources(qs, intent)
     meta = {"q": query, "zone": zone, "intent": intent, "tr": tr, "total_sources": len(names), "planned_sources": names}
