@@ -1,944 +1,355 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>Prism 2.0 — 全网搜片 &amp; 纸飞机极搜</title>
-<style>
-:root{
-  --bg:#0b0c10;--card:#151822;--card2:#1d2232;--line:#262c3f;--txt:#eaecf5;--dim:#8e96b0;
-  --acc:#ff3d7f;--acc2:#6f5cff;--tg:#2aabee;--ok:#3ad17a;--warn:#ffb84d;--err:#ff6b6b;
-}
-*{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
-body.modal{overflow:hidden}
-header{position:sticky;top:0;z-index:20;background:rgba(11,12,16,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:10px 16px 8px}
-.top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.brand{font-weight:800;letter-spacing:.4px;font-size:18px;white-space:nowrap;background:linear-gradient(90deg,#ff3d7f,#6f5cff,#2aabee);-webkit-background-clip:text;background-clip:text;color:transparent;cursor:pointer}
-#sf{flex:1;min-width:220px;display:flex}
-#q{flex:1;background:var(--card);border:1px solid var(--line);border-radius:10px 0 0 10px;padding:9px 12px;color:var(--txt);font-size:14px;outline:none}
-#q:focus{border-color:var(--acc)}
-#sf button{border:0;background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;padding:0 16px;border-radius:0 10px 10px 0;cursor:pointer;font-weight:700;white-space:nowrap}
-select,.btn{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:8px 10px;cursor:pointer;font-size:13px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
-.btn:hover,select:hover{border-color:#3d4666}
-.btn.on{border-color:var(--acc);color:#fff;background:rgba(255,61,127,.16)}
-.btn.tg-btn{border-color:rgba(42,171,238,.45);color:#cfefff;background:rgba(42,171,238,.12)}
-.btn.tg-btn:hover{background:rgba(42,171,238,.22)}
-.btn.tr-btn.on{border-color:rgba(111,92,255,.75);color:#ebe7ff;background:rgba(111,92,255,.22)}
-.trbar{display:none;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11.5px;color:#b8c0dd;background:rgba(111,92,255,.1);border:1px solid rgba(111,92,255,.28);border-radius:8px;padding:4px 10px}
-.trbar.show{display:flex}
-.trbar code{color:#e2dcff;background:rgba(0,0,0,.3);padding:1px 6px;border-radius:5px;font-family:inherit}
-.title-row{display:flex;gap:5px;align-items:flex-start}
-.title-row .title{flex:1}
-.tr-mini{flex:0 0 auto;background:var(--card2);border:1px solid var(--line);color:var(--dim);border-radius:5px;padding:1px 5px;font-size:10px;cursor:pointer;line-height:1.4}
-.tr-mini:hover{border-color:var(--acc2);color:#fff}
-.tr-zh{color:#9fd4ff;font-size:11.5px;margin-top:3px;line-height:1.35}
-.dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--warn)}
-.dot.ok{background:var(--ok);box-shadow:0 0 6px var(--ok)}
-
-.cats{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center}
-.cat{border:1px solid var(--line);background:var(--card);color:var(--dim);border-radius:999px;padding:4px 12px;font-size:12px;cursor:pointer;transition:.12s}
-.cat:hover{color:var(--txt);border-color:#3d4666}
-.cat.on{color:#fff;border-color:var(--acc);background:linear-gradient(135deg,rgba(255,61,127,.22),rgba(111,92,255,.22))}
-.cat[data-cat="telegram"].on{border-color:var(--tg);background:rgba(42,171,238,.22)}
-
-.srcs-wrap{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px;align-items:center;max-height:76px;overflow-y:auto}
-.chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:999px;padding:2px 9px;font-size:11.5px;color:var(--dim);cursor:pointer;user-select:none;background:var(--card)}
-.chip input{accent-color:var(--acc);margin:0;width:12px;height:12px}
-.chip.on{color:var(--txt);border-color:#3a4160;background:var(--card2)}
-.chip .cnt{color:#8fb8ff;font-size:10.5px;font-variant-numeric:tabular-nums}
-.chip-act{background:none;border:1px dashed var(--line);color:var(--dim);border-radius:999px;padding:2px 8px;font-size:11px;cursor:pointer}
-.chip-act:hover{color:var(--txt);border-color:#4b557a}
-
-.tgbar{display:none;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
-.tgbar.show{display:flex}
-.tgpill{border:1px solid rgba(42,171,238,.35);background:rgba(42,171,238,.08);color:#bfe9ff;border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer}
-.tgpill.on{background:var(--tg);color:#06131c;font-weight:700;border-color:var(--tg)}
-.tg-jump{margin-left:auto;border:1px solid rgba(42,171,238,.55);background:rgba(42,171,238,.18);color:#e4f7ff;border-radius:999px;padding:3px 11px;font-size:12px;cursor:pointer;text-decoration:none}
-.tg-jump:hover{background:rgba(42,171,238,.32)}
-.hotbar{display:flex;gap:5px;flex-wrap:wrap;align-items:center;width:100%;margin-top:4px}
-.hotbar span{font-size:11px;color:var(--dim)}
-.hottag{font-size:11px;background:var(--card2);border:1px solid var(--line);color:#d7ddf0;border-radius:6px;padding:1px 7px;cursor:pointer}
-.hottag:hover{border-color:var(--tg);color:#fff}
-
-main{max-width:1560px;margin:0 auto;padding:14px 16px}
-.subbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;font-size:12px;color:var(--dim)}
-.subbar input{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 9px;color:var(--txt);font-size:12px;width:170px;outline:none}
-.subbar input:focus{border-color:var(--acc2)}
-.kfilt{display:flex;gap:4px}
-.kfilt button{background:var(--card);border:1px solid var(--line);color:var(--dim);border-radius:7px;padding:3px 8px;font-size:11.5px;cursor:pointer}
-.kfilt button.on{color:#fff;border-color:var(--acc2);background:rgba(111,92,255,.2)}
-#statText{margin-left:auto}
-
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;transition:transform .14s,border-color .14s;display:flex;flex-direction:column}
-.card:hover{transform:translateY(-2px);border-color:#3d4666}
-.card.tg-card{border-color:rgba(42,171,238,.32)}
-.card.tg-card:hover{border-color:var(--tg)}
-.thumb{position:relative;aspect-ratio:16/9;background:#0f1118;overflow:hidden}
-.thumb img,.thumb video.prev{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
-.thumb video.prev{opacity:0;transition:opacity .2s;pointer-events:none;z-index:2}
-.thumb video.prev.playing{opacity:1}
-.thumb a{position:absolute;inset:0;z-index:3}
-.badge{position:absolute;left:8px;top:8px;z-index:4;background:rgba(0,0,0,.74);color:#fff;font-size:10.5px;padding:2px 7px;border-radius:6px;letter-spacing:.2px}
-.badge.tg{background:rgba(24,132,191,.92)}
-.dur{position:absolute;right:8px;bottom:8px;z-index:4;background:rgba(0,0,0,.8);color:#fff;font-size:11px;padding:2px 6px;border-radius:5px;font-variant-numeric:tabular-nums}
-.q{position:absolute;left:8px;bottom:8px;z-index:4;background:rgba(111,92,255,.9);color:#fff;font-size:10px;padding:2px 6px;border-radius:5px}
-.play{position:absolute;right:8px;top:8px;z-index:6;width:30px;height:30px;border-radius:50%;border:0;background:rgba(255,61,127,.92);color:#fff;font-size:12px;cursor:pointer}
-.noimg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#4a516a;font-size:12px}
-
-.text-head{padding:10px 12px 6px;display:flex;align-items:center;gap:6px;background:linear-gradient(135deg,rgba(42,171,238,.14),rgba(111,92,255,.08));border-bottom:1px solid var(--line)}
-.card.web-card .text-head{background:linear-gradient(135deg,rgba(111,92,255,.14),rgba(255,61,127,.06))}
-.text-head .pill{font-size:10.5px;padding:2px 7px;border-radius:6px;background:rgba(42,171,238,.25);color:#d7f3ff;font-weight:700}
-.card.web-card .text-head .pill{background:rgba(111,92,255,.28);color:#e2ddff}
-.text-head .tdur{margin-left:auto;font-size:11px;color:#fff;background:rgba(0,0,0,.45);padding:1px 6px;border-radius:5px;font-variant-numeric:tabular-nums}
-
-.meta{display:flex;gap:8px;padding:10px;flex:1}
-.star{flex:0 0 auto;background:none;border:0;color:#5a6078;font-size:18px;cursor:pointer;padding:0;line-height:1.1;align-self:flex-start}
-.star.on{color:#ffc93c}
-.info{min-width:0;flex:1;display:flex;flex-direction:column}
-.title{color:var(--txt);text-decoration:none;font-weight:600;font-size:13px;line-height:1.38;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.card.tg-card .title,.card.web-card .title{-webkit-line-clamp:3}
-.title:hover{color:var(--acc)}
-.snip{color:#a8b0c9;font-size:11.5px;margin-top:5px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.sub{color:var(--dim);font-size:11px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-.tags span{font-size:10px;color:#aeb4cc;background:var(--card2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.actions{display:flex;gap:6px;margin-top:auto;padding-top:8px}
-.act-btn{font-size:11px;padding:4px 9px;border-radius:7px;border:1px solid var(--line);background:var(--card2);color:var(--txt);text-decoration:none;cursor:pointer}
-.act-btn.tg{border-color:rgba(42,171,238,.5);background:rgba(42,171,238,.16);color:#d7f4ff}
-.act-btn.tg:hover{background:rgba(42,171,238,.3)}
-
-#status{padding:14px 16px;color:var(--dim);font-size:12px;word-break:break-word}
-#sentinel{height:48px}
-
-.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:100;display:none;align-items:center;justify-content:center;padding:18px}
-.modal-bg.open{display:flex}
-.mbox{position:relative;width:min(560px,100%);max-height:90vh;overflow-y:auto;background:#131620;border:1px solid var(--line);border-radius:14px;padding:18px 20px}
-.mbox h3{margin:0 0 10px;font-size:16px;display:flex;align-items:center;gap:8px}
-.mclose{position:absolute;right:12px;top:12px;background:var(--card2);color:#fff;border:1px solid var(--line);border-radius:8px;width:30px;height:30px;cursor:pointer}
-.field{margin-bottom:10px}
-.field label{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
-.field input,.field textarea{width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--txt);font-size:13px;outline:none;font-family:inherit}
-.field input:focus,.field textarea:focus{border-color:var(--tg)}
-.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.mbtn{border:0;background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer}
-.mbtn.tg{background:linear-gradient(135deg,#2aabee,#2282d6)}
-.mbtn.sec{background:var(--card2);border:1px solid var(--line);color:var(--txt);font-weight:500}
-.mbtn.danger{background:rgba(255,107,107,.16);border:1px solid rgba(255,107,107,.45);color:#ff9b9b}
-.tabs{display:flex;gap:6px;margin:12px 0 10px}
-.tab{flex:1;text-align:center;padding:7px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--dim);cursor:pointer;font-size:12.5px}
-.tab.on{border-color:var(--tg);color:#fff;background:rgba(42,171,238,.16)}
-.qrbox{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px;background:var(--card);border:1px solid var(--line);border-radius:10px}
-.qrbox svg{border-radius:8px}
-.tip{font-size:12px;color:var(--dim);line-height:1.55;background:rgba(42,171,238,.08);border:1px solid rgba(42,171,238,.24);border-radius:9px;padding:8px 10px;margin-bottom:12px}
-.tip a{color:#6fd0ff}
-.msg{font-size:12px;margin-top:8px;color:var(--dim)}
-.msg.ok{color:var(--ok)}
-.msg.err{color:var(--err)}
-
-#player .pbox{position:relative;width:min(1160px,100%);background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
-#player iframe,#player video{width:100%;aspect-ratio:16/9;max-height:78vh;display:block;border:0;background:#000}
-.pfoot{padding:8px 12px;background:#0f1118;font-size:12px;display:flex;justify-content:space-between;align-items:center}
-.pfoot a{color:var(--acc);text-decoration:none}
-
-@media (max-width:640px){#grid{grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:10px}.row2{grid-template-columns:1fr}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#110F0E">
+  <title>Prism 2.0 — 全网聚合 &amp; 纸飞机极搜</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/layout.css">
+  <link rel="stylesheet" href="/static/css/components.css">
 </head>
 <body>
-<header>
-  <div class="top">
-    <div class="brand" id="brandHome" title="回到全网首页">◈ PRISM 2.0</div>
-    <form id="sf" autocomplete="off">
-      <input id="q" list="hist" placeholder="几乎全网搜片 / 番号 / 福利姬 / 纸飞机极搜，例：Ankilios 或 cosplay" spellcheck="false">
-      <button type="submit">全网搜索</button>
-    </form>
-    <select id="sort" title="排序">
-      <option value="mixed">综合穿插</option>
-      <option value="hot">热门优先</option>
-      <option value="new">最新发布</option>
-      <option value="long">时长最长</option>
-    </select>
-    <button class="btn tr-btn on" id="trBtn" title="自动把中文搜片词翻成英文/日文发给海外源，同时保留原词给纸飞机与中文源">🌐 译搜:开</button>
-    <button class="btn tg-btn" id="tgBtn" title="连接纸飞机 @kuai / @jisou 极搜机器人"><span class="dot" id="tgDot"></span>✈ TG极搜</button>
-    <button class="btn" id="favBtn" title="我的收藏">★ 收藏</button>
-    <button class="btn" id="idxBtn" title="离线查本地索引">⊞ 本地</button>
-    <button class="btn" id="cfgBtn" title="设置代理与公开频道">⚙</button>
-  </div>
-  <div class="cats" id="cats"></div>
-  <div class="trbar" id="trBar"></div>
-  <div class="srcs-wrap" id="srcs"></div>
-  <div class="tgbar" id="tgBar">
-    <span style="font-size:12px;color:#8ed5ff;font-weight:600">极搜筛选:</span>
-    <button class="tgpill on" data-tgf="">全部</button>
-    <button class="tgpill" data-tgf="video">🎬 视频</button>
-    <button class="tgpill" data-tgf="photo">🖼 图片</button>
-    <button class="tgpill" data-tgf="channel">📢 频道</button>
-    <button class="tgpill" data-tgf="group">👥 群组</button>
-    <button class="tgpill" data-tgf="audio">🎧 音频</button>
-    <button class="tgpill" data-tgf="file">📁 文件</button>
-    <button class="tgpill" data-tgf="latest">🆕 最新</button>
-    <a class="tg-jump" id="tgDirectJump" href="tg://resolve?domain=kuai" title="复制关键词并直接唤起纸飞机 @kuai">✈ 唤起纸飞机 @kuai</a>
-    <div class="hotbar" id="hotBar" style="display:none"></div>
-  </div>
-  <datalist id="hist"></datalist>
-</header>
+  <!-- Sticky Compact Dual-Row Header (~98px) -->
+  <header class="site-header">
+    <!-- Row 1: 54px Brand + Refined Search + Lightweight Actions -->
+    <div class="header-row1">
+      <button type="button" class="brand" id="brandHome" title="回到首页">
+        <span id="brandLogoSlot"></span>
+        <span class="brand-name">PRISM</span>
+        <span class="brand-ver">2.0</span>
+      </button>
 
-<main>
-  <div class="subbar">
-    <input id="localFilter" placeholder="结果内二次过滤…" spellcheck="false">
-    <div class="kfilt" id="kfilt">
-      <button class="on" data-k="">全部类型</button>
-      <button data-k="video">视频</button>
-      <button data-k="image">图集</button>
-      <button data-k="telegram">纸飞机</button>
-      <button data-k="web">全网网页</button>
-    </div>
-    <span id="statText">准备就绪</span>
-  </div>
-  <div id="grid"></div>
-  <div id="sentinel"></div>
-</main>
-<div id="status">启动中…</div>
+      <form class="search-form" id="searchForm" autocomplete="off">
+        <span class="search-icon" id="searchIconSlot"></span>
+        <input
+          class="search-input"
+          id="q"
+          list="histList"
+          placeholder="搜片 / 番号 / Cos 创作者 / 纸飞机极搜…"
+          spellcheck="false"
+        >
+        <button type="button" class="search-clear" id="clearQueryBtn" title="清空" aria-label="清空搜索词">
+          <span id="clearIconSlot"></span>
+        </button>
 
-<!-- 播放器弹窗 -->
-<div class="modal-bg" id="player">
-  <div class="pbox">
-    <button class="mclose" id="pclose" title="关闭">✕</button>
-    <div id="pStage"></div>
-    <div class="pfoot">
-      <span id="pTitle" style="color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%"></span>
-      <a id="pLink" target="_blank" rel="noopener noreferrer">在来源站打开 ↗</a>
-    </div>
-  </div>
-</div>
-
-<!-- 纸飞机极搜设置 & 扫码登录弹窗 -->
-<div class="modal-bg" id="tgModal">
-  <div class="mbox">
-    <button class="mclose" data-close="tgModal">✕</button>
-    <h3>✈ 纸飞机极搜 / 快搜联动配置</h3>
-    <div class="tip">
-      <b>为什么要连账号？</b> Telegram 限制普通机器人之间互发消息，只有通过你的 Telegram 账号（MTProto）才能像截图里那样直接给 <code>@kuai</code> / <code>@jisou</code> 发关键词、点筛选按钮和翻页。<br>
-      <b>30 秒获取 api_id / api_hash：</b> 打开 <a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">my.telegram.org/apps</a> 登录 → API development tools → 随便填个应用名即可拿到。会话仅保存在本机 <code>D:\NEW\prism\tg_prism.session</code>。
-    </div>
-    <div id="tgConnBanner" class="msg" style="margin:0 0 10px"></div>
-    <div class="row2">
-      <div class="field"><label>API ID（数字）</label><input id="tgApiId" placeholder="例：12345678"></div>
-      <div class="field"><label>API Hash</label><input id="tgApiHash" type="password" placeholder="已保存可留空"></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>极搜机器人列表（逗号分隔，不用写 @）</label><input id="tgBots" placeholder="kuai, jisou"></div>
-      <div class="field"><label>专用代理（留空自动跟随系统代理）</label><input id="tgProxy" placeholder="http://127.0.0.1:7897"></div>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="mbtn tg" id="tgSaveBtn">保存配置</button>
-      <button class="mbtn danger" id="tgLogoutBtn" style="display:none">断开并登出</button>
-    </div>
-
-    <div id="tgLoginArea" style="margin-top:12px">
-      <div class="tabs">
-        <div class="tab on" data-t="qr">📱 扫码登录（推荐）</div>
-        <div class="tab" data-t="phone">📞 手机号登录</div>
-      </div>
-      <div id="paneQr">
-        <div class="qrbox">
-          <div id="qrImg" style="color:var(--dim);font-size:12px">保存 api_id / api_hash 后，点击下方按钮生成二维码</div>
-          <div style="display:flex;gap:8px">
-            <button class="mbtn tg" id="qrStartBtn">生成登录二维码</button>
-          </div>
-          <div style="font-size:11.5px;color:var(--dim)">手机 Telegram → 设置 → 设备 → 连接桌面设备 → 扫一扫</div>
+        <div class="search-inline-pills">
+          <span class="intent-pill" id="intentPill"></span>
+          <button type="button" class="tr-capsule on" id="trCapsule">
+            <span id="trIconSlot"></span>
+            <span>译搜</span>
+          </button>
+          <span class="kbd-hint">Ctrl+K</span>
         </div>
-        <div id="qr2faRow" style="display:none;margin-top:10px" class="field">
-          <label>两步验证云密码</label>
-          <div style="display:flex;gap:8px">
-            <input id="qr2faPwd" type="password" placeholder="输入 Telegram 两步验证密码">
-            <button class="mbtn tg" id="qr2faBtn">验证</button>
-          </div>
+
+        <button type="submit" class="search-submit">搜索</button>
+      </form>
+
+      <div class="header-actions">
+        <div class="sort-wrap">
+          <select class="sort-select" id="sortSelect" aria-label="排序方式">
+            <option value="relevance">相关度优先</option>
+            <option value="hot">热度优先</option>
+            <option value="latest">最新发布</option>
+            <option value="duration">时长最长</option>
+          </select>
+          <span class="sort-chevron" id="sortChevronSlot"></span>
         </div>
+
+        <button type="button" class="icon-btn" id="tgBtn" title="纸飞机极搜账号与机器人配置">
+          <span class="status-dot" id="tgStatusDot"></span>
+          <span id="tgBtnIconSlot"></span>
+          <span>TG极搜</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="favBtn" title="我的收藏">
+          <span id="favBtnIconSlot"></span>
+          <span class="btn-count" id="favCount"></span>
+        </button>
+
+        <button type="button" class="icon-btn" id="offlineBtn" title="本地离线历史索引">
+          <span id="offlineBtnIconSlot"></span>
+        </button>
+
+        <button type="button" class="icon-btn" id="cfgBtn" title="设置代理与检索偏好">
+          <span id="cfgBtnIconSlot"></span>
+        </button>
       </div>
-      <div id="panePhone" style="display:none">
+    </div>
+
+    <!-- Row 2: ~42px Category Capsules + Source Popover Trigger + Quick Conditions + Stream Progress -->
+    <div class="header-row2">
+      <nav class="cat-pills" id="catPills" aria-label="内容分类"></nav>
+
+      <span class="bar-divider" aria-hidden="true"></span>
+
+      <button type="button" class="source-trigger" id="sourceFilterBtn" aria-haspopup="dialog">
+        <span id="srcFilterIconSlot"></span>
+        <span>来源筛选</span>
+        <span class="num" id="sourceCountNum">(27)</span>
+      </button>
+
+      <div class="quick-filters" id="quickFilters">
+        <button type="button" class="qf-pill" data-qf="hd1080">1080P+</button>
+        <button type="button" class="qf-pill" data-qf="subZh">中文字幕</button>
+        <button type="button" class="qf-pill" data-qf="long10m">10分钟+</button>
+        <button type="button" class="qf-pill" data-qf="hasPreview">有预览</button>
+      </div>
+
+      <div class="inline-filter-wrap" id="inlineFilterWrap">
+        <span class="inline-filter-ico" id="inlineFilterIconSlot"></span>
+        <input class="inline-filter-input" id="localFilterInput" placeholder="结果内过滤…" spellcheck="false">
+      </div>
+
+      <div class="stream-meta" id="streamMeta">
+        <span class="stream-pulse" aria-hidden="true"></span>
+        <span id="streamMetaText">就绪</span>
+      </div>
+    </div>
+
+    <!-- Contextual TG Slim Toolbar (Hidden by default; appears only when TG category is selected) -->
+    <div class="tg-toolbar" id="tgToolbar">
+      <span class="tg-toolbar-label">极搜类型</span>
+      <div id="tgTypePills" style="display:inline-flex;gap:5px;flex-wrap:wrap"></div>
+      <select class="tg-pages-select" id="tgPagesSelect" title="极搜翻页深度">
+        <option value="1">1 页</option>
+        <option value="2">2 页</option>
+        <option value="3">3 页</option>
+      </select>
+      <a class="tg-jump-btn" id="tgDirectJump" href="tg://resolve?domain=kuai">
+        <span id="tgJumpIconSlot"></span>
+        <span>唤起纸飞机 @kuai</span>
+      </a>
+      <div class="tg-hotbar" id="tgHotBar"></div>
+    </div>
+
+    <datalist id="histList"></datalist>
+  </header>
+
+  <!-- Full-Bleed Borderless Main Stage -->
+  <main class="stage">
+    <!-- Minimalist Warm Obsidian Welcome Canvas -->
+    <section class="welcome-view" id="welcomeView"></section>
+
+    <!-- Streaming Results View -->
+    <section class="results-view hidden" id="resultsView">
+      <div class="video-grid" id="videoGrid"></div>
+
+      <div id="tgListWrap" style="display:none">
+        <div class="tg-section-head" id="tgSectionHead" style="display:none">
+          <span>纸飞机 &amp; 文本索引结果</span>
+          <span></span>
+        </div>
+        <div class="tg-list" id="tgList"></div>
+      </div>
+
+      <div id="emptyState" style="display:none"></div>
+
+      <div class="stream-footer">
+        <span id="streamFooterText"></span>
+        <div id="sentinel"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Source Filter Popover (27 Sources Grouped by Category) -->
+  <div class="source-popover" id="sourcePopover" role="dialog" aria-label="来源筛选">
+    <div class="pop-head">
+      <span class="pop-title">来源筛选与健康状态</span>
+      <div class="pop-actions">
+        <button type="button" class="pop-act-btn" id="popSelectAll">全选</button>
+        <button type="button" class="pop-act-btn" id="popClearAll">清空</button>
+        <button type="button" class="pop-act-btn" id="popOnlyHits">仅看命中</button>
+        <button type="button" class="pop-act-btn" id="popFreshToggle" title="绕过缓存直查上游">强制刷新</button>
+      </div>
+    </div>
+    <div class="pop-body" id="sourcePopoverBody"></div>
+    <div class="pop-foot" id="sourcePopoverFoot"></div>
+  </div>
+
+  <!-- Slide-Over Drawer Backdrop -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+
+  <!-- Right Slide-Over Detail Drawer -->
+  <aside class="drawer" id="detailDrawer" aria-label="影片详情">
+    <div class="drawer-head">
+      <span class="drawer-title-label">资源详情与多源直达</span>
+      <button type="button" class="close-btn" id="detailDrawerClose" aria-label="关闭详情">
+        <span id="detailCloseIconSlot"></span>
+      </button>
+    </div>
+    <div class="drawer-body" id="detailDrawerBody"></div>
+  </aside>
+
+  <!-- Right Slide-Over Favorites Drawer -->
+  <aside class="drawer" id="favsDrawer" aria-label="我的收藏">
+    <div class="drawer-head">
+      <span class="drawer-title-label">我的收藏 (<span id="favsDrawerCount">0</span>)</span>
+      <button type="button" class="close-btn" id="favsDrawerClose" aria-label="关闭收藏">
+        <span id="favsCloseIconSlot"></span>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <input class="fav-search" id="favDrawerSearch" placeholder="在收藏夹中搜索…" spellcheck="false">
+      <div id="favsDrawerList" style="display:flex;flex-direction:column;gap:8px"></div>
+    </div>
+  </aside>
+
+  <!-- Inline Video Player Modal -->
+  <div class="modal-bg" id="playerModal">
+    <div class="player-box">
+      <button type="button" class="close-btn player-close" data-close-modal="playerModal" aria-label="关闭播放器">
+        <span id="playerCloseIconSlot"></span>
+      </button>
+      <div class="player-stage" id="playerStage"></div>
+      <div class="player-foot">
+        <span class="player-title" id="playerTitle"></span>
+        <a class="player-ext" id="playerExtLink" target="_blank" rel="noopener noreferrer">在来源站打开 ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- TG JiSou Config & QR / Phone / 2FA Login Modal -->
+  <div class="modal-bg" id="tgModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>纸飞机极搜 / 快搜联动配置</h3>
+        <button type="button" class="close-btn" data-close-modal="tgModal" aria-label="关闭">
+          <span id="tgModalCloseIconSlot"></span>
+        </button>
+      </div>
+      <div class="modal-tip">
+        通过 Telegram 账号（MTProto）直接向 <code>@kuai</code> / <code>@jisou</code> 发送检索词、筛选类型与翻页。
+        前往 <a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">my.telegram.org/apps</a> 创建应用即可获取 <code>api_id</code> 与 <code>api_hash</code>，会话仅保存在本机。
+      </div>
+      <div id="tgConnBanner" class="form-msg" style="margin:0 0 12px"></div>
+
+      <div class="form-grid2">
         <div class="field">
-          <label>手机号（含国际区号）</label>
-          <div style="display:flex;gap:8px">
-            <input id="tgPhone" placeholder="+8613800138000">
-            <button class="mbtn sec" id="tgSendCodeBtn">发验证码</button>
+          <label for="tgApiId">API ID（数字）</label>
+          <input id="tgApiId" placeholder="例：12345678">
+        </div>
+        <div class="field">
+          <label for="tgApiHash">API Hash</label>
+          <input id="tgApiHash" type="password" placeholder="已保存可留空">
+        </div>
+      </div>
+
+      <div class="form-grid2">
+        <div class="field">
+          <label for="tgBots">极搜机器人列表（逗号分隔）</label>
+          <input id="tgBots" placeholder="kuai, jisou">
+        </div>
+        <div class="field">
+          <label for="tgProxy">专用代理（留空跟随系统代理）</label>
+          <input id="tgProxy" placeholder="http://127.0.0.1:7897">
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn-primary" id="tgSaveBtn">保存配置</button>
+        <button type="button" class="btn-danger" id="tgLogoutBtn" style="display:none">断开并登出</button>
+      </div>
+
+      <div id="tgLoginArea">
+        <div class="modal-tabs">
+          <button type="button" class="modal-tab on" data-t="qr">扫码登录（推荐）</button>
+          <button type="button" class="modal-tab" data-t="phone">手机号登录</button>
+        </div>
+
+        <div id="paneQr">
+          <div class="qr-box">
+            <div class="qr-img-wrap" id="qrImg" style="color:var(--text-muted);font-size:12px">
+              保存 api_id / api_hash 后，点击下方按钮生成二维码
+            </div>
+            <button type="button" class="btn-primary" id="qrStartBtn">生成登录二维码</button>
+            <div style="font-size:11.5px;color:var(--text-muted)">手机 Telegram → 设置 → 设备 → 连接桌面设备 → 扫一扫</div>
+          </div>
+          <div id="qr2faRow" style="display:none;margin-top:12px" class="field">
+            <label for="qr2faPwd">两步验证云密码</label>
+            <div class="field-row">
+              <input id="qr2faPwd" type="password" placeholder="输入 Telegram 两步验证密码">
+              <button type="button" class="btn-primary" id="qr2faBtn">验证</button>
+            </div>
           </div>
         </div>
-        <div class="row2">
-          <div class="field"><label>Telegram 验证码</label><input id="tgCode" placeholder="5位数字"></div>
-          <div class="field"><label>两步验证密码（未开启可留空）</label><input id="tgPwd" type="password"></div>
+
+        <div id="panePhone" style="display:none">
+          <div class="field">
+            <label for="tgPhone">手机号（含国际区号）</label>
+            <div class="field-row">
+              <input id="tgPhone" placeholder="+8613800138000">
+              <button type="button" class="btn-secondary" id="tgSendCodeBtn">发送验证码</button>
+            </div>
+          </div>
+          <div class="form-grid2">
+            <div class="field">
+              <label for="tgCode">Telegram 验证码</label>
+              <input id="tgCode" placeholder="5 位数字">
+            </div>
+            <div class="field">
+              <label for="tgPwd">两步验证密码（未开可留空）</label>
+              <input id="tgPwd" type="password">
+            </div>
+          </div>
+          <button type="button" class="btn-primary" id="tgVerifyBtn">验证并登录</button>
         </div>
-        <button class="mbtn tg" id="tgVerifyBtn">验证并登录</button>
       </div>
+
+      <div id="tgMsg" class="form-msg"></div>
     </div>
-    <div id="tgMsg" class="msg"></div>
   </div>
-</div>
 
-<!-- 通用设置弹窗 -->
-<div class="modal-bg" id="cfgModal">
-  <div class="mbox">
-    <button class="mclose" data-close="cfgModal">✕</button>
-    <h3>⚙ Prism 2.0 设置</h3>
-    <div class="row2">
-      <div class="field"><label>HTTP 代理（留空跟随环境变量）</label><input id="cfgProxy" placeholder="http://127.0.0.1:7897"></div>
-      <div class="field"><label>搜索缓存秒数</label><input id="cfgTtl" type="number" value="300"></div>
-    </div>
-    <div class="field">
-      <label>RedGifs 用户 Token（可选，填后解锁全站搜索）</label>
-      <input id="cfgRedgifs" placeholder="Bearer 后的 token">
-    </div>
-    <div class="field">
-      <label>免登录公开 TG 频道直搜（每行一个频道用户名，如 cosplaytele2，搜 TG 公开索引时顺带直搜这些频道）</label>
-      <textarea id="cfgTgChannels" rows="4" placeholder="cosplaytele2&#10;CosplayHub"></textarea>
-    </div>
-    <button class="mbtn" id="cfgSaveBtn">保存并应用</button>
-    <div id="cfgMsg" class="msg"></div>
-  </div>
-</div>
+  <!-- General Settings Modal -->
+  <div class="modal-bg" id="cfgModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Prism 2.0 偏好设置</h3>
+        <button type="button" class="close-btn" data-close-modal="cfgModal" aria-label="关闭">
+          <span id="cfgModalCloseIconSlot"></span>
+        </button>
+      </div>
 
-<script>
-"use strict";
-const $ = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmtDur = (s) => {
-  if (!s) return "";
-  s = Math.round(s);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
-  return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(x).padStart(2, "0");
-};
-const fmtNum = (n) => {
-  if (n == null) return "";
-  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
-  return String(n);
-};
-
-const store = {
-  get hist() { try { return JSON.parse(localStorage.getItem("prism_hist") || "[]"); } catch { return []; } },
-  pushHist(q) {
-    if (!q) return;
-    const h = this.hist.filter((x) => x !== q);
-    h.unshift(q);
-    try { localStorage.setItem("prism_hist", JSON.stringify(h.slice(0, 40))); } catch {}
-  },
-};
-
-const S = {
-  q: "", sort: "mixed", page: 1, loading: false, done: false, view: "search",
-  category: "all", tgFilter: "", localFilter: "", kindFilter: "",
-  autoTranslate: localStorage.getItem("prism_auto_tr") !== "0",
-  allSources: [], categories: [], sources: new Set(), counts: {},
-  favs: new Set(), items: new Map(), req: 0, tg: {}, qrTimer: null,
-};
-
-function openExternal(url) {
-  if (!url) return;
-  if (window.pywebview || /^tg:\/\//i.test(url)) {
-    fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) }).catch(() => {
-      window.open(url, "_blank", "noopener,noreferrer");
-    });
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
-
-function updateTrBtn() {
-  const b = $("#trBtn");
-  b.classList.toggle("on", S.autoTranslate);
-  b.textContent = S.autoTranslate ? "🌐 译搜:开" : "🌐 译搜:关";
-}
-
-function renderTrBar(tr) {
-  const bar = $("#trBar");
-  if (!tr || !tr.used) { bar.classList.remove("show"); bar.innerHTML = ""; return; }
-  bar.classList.add("show");
-  bar.innerHTML = `<span>🌐 已自动翻译检索：</span><span>海外源 → <code>${esc(tr.en)}</code></span>${tr.ja && tr.ja !== tr.orig ? `<span>日文 → <code>${esc(tr.ja)}</code></span>` : ""}<span>纸飞机/中文源保留原词 <code>${esc(tr.orig)}</code></span>`;
-}
-
-function setStatus(t) { $("#status").textContent = t; $("#statText").textContent = t; }
-function setActiveMode() {
-  $("#favBtn").classList.toggle("on", S.view === "favs");
-  $("#idxBtn").classList.toggle("on", S.view === "offline");
-}
-function updateDatalist() {
-  $("#hist").innerHTML = store.hist.map((h) => `<option value="${esc(h)}"></option>`).join("");
-}
-
-function updateTgBadge(tg) {
-  S.tg = tg || {};
-  const ok = !!S.tg.authorized;
-  $("#tgDot").classList.toggle("ok", ok);
-  const bot0 = (S.tg.bots && S.tg.bots[0]) || "kuai";
-  const jump = $("#tgDirectJump");
-  jump.href = `tg://resolve?domain=${encodeURIComponent(bot0)}`;
-  jump.textContent = `✈ 唤起纸飞机 @${bot0}`;
-  const banner = $("#tgConnBanner");
-  if (ok && S.tg.user) {
-    banner.className = "msg ok";
-    banner.textContent = `● 已连接 Telegram：${S.tg.user.name}${S.tg.user.username ? " (@" + S.tg.user.username + ")" : ""} · 机器人：${(S.tg.bots || []).map((b) => "@" + b).join(", ")}`;
-    $("#tgLogoutBtn").style.display = "";
-    $("#tgLoginArea").style.display = "none";
-  } else if (S.tg.configured) {
-    banner.className = "msg";
-    banner.textContent = "○ 已填 API 凭据，尚未扫码/登录 Telegram 账号";
-    $("#tgLogoutBtn").style.display = "none";
-    $("#tgLoginArea").style.display = "";
-  } else {
-    banner.className = "msg";
-    banner.textContent = "○ 尚未配置 api_id / api_hash（注：免登录的「✈ TG公开索引」已可直接使用）";
-    $("#tgLogoutBtn").style.display = "none";
-    $("#tgLoginArea").style.display = "";
-  }
-  const hot = S.tg.hot_tags || [];
-  const hb = $("#hotBar");
-  if (hot.length) {
-    hb.style.display = "flex";
-    hb.innerHTML = `<span>🔥 纸飞机热搜:</span>` + hot.slice(0, 16).map((w) => `<button class="hottag" data-w="${esc(w)}">${esc(w)}</button>`).join("");
-    $$(".hottag", hb).forEach((b) => b.addEventListener("click", () => {
-      $("#q").value = b.dataset.w;
-      startSearch(true);
-    }));
-  } else {
-    hb.style.display = "none";
-  }
-}
-
-function renderCategories() {
-  const box = $("#cats");
-  box.innerHTML = "";
-  for (const c of S.categories) {
-    const b = document.createElement("button");
-    b.className = "cat" + (S.category === c.id ? " on" : "");
-    b.dataset.cat = c.id;
-    b.textContent = c.label;
-    b.addEventListener("click", () => selectCategory(c.id, true));
-    box.appendChild(b);
-  }
-}
-
-function selectCategory(catId, triggerSearch) {
-  S.category = catId;
-  $$(".cat").forEach((el) => el.classList.toggle("on", el.dataset.cat === catId));
-  S.sources.clear();
-  if (catId === "all") {
-    for (const s of S.allSources) if (s.enabled) S.sources.add(s.name);
-  } else {
-    for (const s of S.allSources) if (s.category === catId) S.sources.add(s.name);
-  }
-  renderSources();
-  $("#tgBar").classList.toggle("show", catId === "telegram" || S.sources.has("tg_jisou"));
-  if (triggerSearch && S.view !== "favs") runSearch(true);
-}
-
-function renderSources() {
-  const box = $("#srcs");
-  box.innerHTML = "";
-  const list = S.category === "all" ? S.allSources : S.allSources.filter((s) => s.category === S.category);
-  for (const s of list) {
-    const on = S.sources.has(s.name);
-    const lab = document.createElement("label");
-    lab.className = "chip" + (on ? " on" : "");
-    const c = S.counts[s.name];
-    const cntHtml = c != null ? `<span class="cnt">${c}</span>` : "";
-    let extra = "";
-    if (s.name === "tg_jisou" && !S.tg.authorized) extra = " · 未登录";
-    lab.innerHTML = `<input type="checkbox" value="${esc(s.name)}" ${on ? "checked" : ""}><span>${esc(s.label)}${extra}</span>${cntHtml}`;
-    lab.querySelector("input").addEventListener("change", (e) => {
-      if (e.target.checked) S.sources.add(s.name); else S.sources.delete(s.name);
-      lab.classList.toggle("on", e.target.checked);
-      $("#tgBar").classList.toggle("show", S.category === "telegram" || S.sources.has("tg_jisou"));
-      if (S.view !== "favs") runSearch(true);
-    });
-    box.appendChild(lab);
-  }
-  const allBtn = document.createElement("button");
-  allBtn.className = "chip-act";
-  allBtn.textContent = "全选";
-  allBtn.addEventListener("click", () => {
-    for (const s of list) S.sources.add(s.name);
-    renderSources();
-    if (S.view !== "favs") runSearch(true);
-  });
-  const clrBtn = document.createElement("button");
-  clrBtn.className = "chip-act";
-  clrBtn.textContent = "清空";
-  clrBtn.addEventListener("click", () => {
-    for (const s of list) S.sources.delete(s.name);
-    renderSources();
-  });
-  box.appendChild(allBtn);
-  box.appendChild(clrBtn);
-}
-
-async function loadSources() {
-  const r = await fetch("/api/sources");
-  const d = await r.json();
-  S.allSources = d.sources || [];
-  S.categories = d.categories || [];
-  updateTgBadge(d.tg || {});
-  renderCategories();
-}
-
-async function loadFavs() {
-  const r = await fetch("/api/favs");
-  const d = await r.json();
-  S.favs = new Set((d.items || []).map((i) => i.uid));
-  return d.items || [];
-}
-
-function matchesClientFilter(it) {
-  if (S.kindFilter) {
-    if (S.kindFilter === "telegram" && it.category !== "telegram") return false;
-    else if (S.kindFilter === "web" && it.category !== "web") return false;
-    else if (S.kindFilter === "video" && it.kind !== "video") return false;
-    else if (S.kindFilter === "image" && it.kind !== "image") return false;
-  }
-  if (S.localFilter) {
-    const kw = S.localFilter.toLowerCase();
-    const hay = `${it.title || ""} ${it.author || ""} ${it.snippet || ""} ${(it.tags || []).join(" ")} ${it.source}`.toLowerCase();
-    if (!hay.includes(kw)) return false;
-  }
-  return true;
-}
-
-function applyClientFilter() {
-  for (const el of $$("#grid .card")) {
-    const it = S.items.get(el.dataset.uid);
-    el.style.display = (!it || matchesClientFilter(it)) ? "" : "none";
-  }
-}
-
-function cardEl(it) {
-  const a = document.createElement("article");
-  const isTg = it.category === "telegram";
-  const isWeb = it.category === "web";
-  const textOnly = !it.thumb_proxy && (isTg || isWeb);
-  a.className = "card" + (isTg ? " tg-card" : "") + (isWeb ? " web-card" : "");
-  a.dataset.uid = it.uid;
-  const dur = fmtDur(it.duration);
-  const media = (it.media_proxy && it.media_proxy[0]) || "";
-  const canInlinePlay = !!(it.embed || (media && it.kind === "video" && ["redgifs", "e621", "coomer", "kemono"].includes(it.source)));
-  const sub = [it.author ? esc(it.author) : "", it.views != null ? esc(fmtNum(it.views)) + (isTg ? " 订阅/浏览" : " 观看") : ""].filter(Boolean).join(" · ");
-
-  let topHtml = "";
-  if (textOnly) {
-    const kindIcon = { video: "🎬 视频", image: "🖼 图片", audio: "🎧 音频", file: "📁 文件", channel: "📢 频道", telegram: "✈ TG资源", web: "🌐 网页" }[it.kind] || it.source;
-    topHtml = `
-      <div class="text-head">
-        <span class="pill">${esc(it.source === "tg_jisou" ? "✈ 极搜" : (isTg ? "✈ TG索引" : "🌐 全网"))} · ${esc(kindIcon)}</span>
-        ${dur ? `<span class="tdur">${esc(dur)}</span>` : ""}
-      </div>`;
-  } else {
-    topHtml = `
-      <div class="thumb">
-        ${it.thumb_proxy
-          ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="${esc(it.thumb_proxy)}" alt=""></a>`
-          : `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer"><div class="noimg">no preview</div></a>`}
-        ${media && it.kind === "video" ? `<video class="prev" muted loop playsinline preload="none"></video>` : ""}
-        ${canInlinePlay ? `<button class="play" title="站内播放">▶</button>` : ""}
-        ${dur ? `<span class="dur">${esc(dur)}</span>` : ""}
-        ${it.quality ? `<span class="q">${esc(it.quality)}</span>` : ""}
-        <span class="badge${isTg ? " tg" : ""}">${esc(it.source)}</span>
-      </div>`;
-  }
-
-  let actionsHtml = "";
-  if (isTg && it.tg_url) {
-    actionsHtml = `
-      <div class="actions">
-        <a class="act-btn tg" href="${esc(it.tg_url)}">✈ 纸飞机直达</a>
-        <a class="act-btn" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">🌐 网页预览</a>
-      </div>`;
-  }
-
-  const needsTitleTr = !/[\u4e00-\u9fff]{3,}/.test(it.title || "") && /[A-Za-z\u3040-\u30ff]{4,}/.test(it.title || "");
-  a.innerHTML = `
-    ${topHtml}
-    <div class="meta">
-      <button class="star${S.favs.has(it.uid) ? " on" : ""}" data-uid="${esc(it.uid)}" title="收藏">★</button>
-      <div class="info">
-        <div class="title-row">
-          <a class="title" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" title="${esc(it.title)}">${esc(it.title || "(untitled)")}</a>
-          ${needsTitleTr ? `<button class="tr-mini" title="翻译标题为中文">译</button>` : ""}
+      <div class="form-grid2">
+        <div class="field">
+          <label for="cfgProxy">HTTP 代理（留空跟随环境变量）</label>
+          <input id="cfgProxy" placeholder="http://127.0.0.1:7897">
         </div>
-        ${it.snippet ? `<div class="snip">${esc(it.snippet)}</div>` : ""}
-        <div class="sub">${sub}</div>
-        <div class="tags">${(it.tags || []).slice(0, 6).map((t) => `<span>${esc(t)}</span>`).join("")}</div>
-        ${actionsHtml}
+        <div class="field">
+          <label for="cfgTtl">搜索缓存秒数</label>
+          <input id="cfgTtl" type="number" min="0" value="300">
+        </div>
       </div>
-    </div>`;
 
-  const trBtn = a.querySelector(".tr-mini");
-  if (trBtn) {
-    trBtn.addEventListener("click", async (e) => {
-      e.preventDefault(); e.stopPropagation();
-      trBtn.textContent = "…";
-      try {
-        const r = await fetch("/api/translate?tl=zh-CN&q=" + encodeURIComponent(it.title || ""));
-        const d = await r.json();
-        if (d.translated) {
-          let zh = a.querySelector(".tr-zh");
-          if (!zh) { zh = document.createElement("div"); zh.className = "tr-zh"; a.querySelector(".title-row").after(zh); }
-          zh.textContent = d.translated;
-          trBtn.remove();
-        }
-      } catch { trBtn.textContent = "译"; }
-    });
-  }
-  a.querySelectorAll("a[href]").forEach((lnk) => {
-    lnk.addEventListener("click", (e) => {
-      const href = lnk.getAttribute("href") || "";
-      if (window.pywebview || /^tg:\/\//i.test(href)) {
-        e.preventDefault();
-        openExternal(href);
-      }
-    });
-  });
+      <div class="field">
+        <label for="cfgRedgifs">RedGifs 用户 Token（可选，填写后解锁全站搜索）</label>
+        <input id="cfgRedgifs" placeholder="Bearer 后的 token">
+      </div>
 
-  if (!matchesClientFilter(it)) a.style.display = "none";
+      <div class="field">
+        <label for="cfgTgChannels">免登录公开 TG 频道直搜（每行一个频道用户名）</label>
+        <textarea id="cfgTgChannels" rows="4" placeholder="cosplaytele2&#10;CosplayHub"></textarea>
+      </div>
 
-  const v = a.querySelector("video.prev");
-  if (v && media) {
-    let timer = null;
-    a.addEventListener("mouseenter", () => {
-      timer = setTimeout(() => {
-        if (!v.getAttribute("src")) v.setAttribute("src", media);
-        const p = v.play();
-        if (p && p.then) p.then(() => v.classList.add("playing")).catch(() => {});
-        else v.classList.add("playing");
-      }, 280);
-    });
-    a.addEventListener("mouseleave", () => {
-      clearTimeout(timer);
-      v.pause();
-      v.classList.remove("playing");
-    });
-  }
-  const play = a.querySelector(".play");
-  if (play) play.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openPlayer(it); });
-  a.querySelector(".star").addEventListener("click", async (e) => {
-    e.preventDefault(); e.stopPropagation();
-    const b = e.currentTarget, uid = b.dataset.uid;
-    try {
-      if (S.favs.has(uid)) {
-        await fetch("/api/fav/" + encodeURIComponent(uid), { method: "DELETE" });
-        S.favs.delete(uid); b.classList.remove("on");
-        if (S.view === "favs") { a.remove(); setStatus("收藏 " + S.favs.size + " 条"); }
-      } else {
-        const r = await fetch("/api/fav/" + encodeURIComponent(uid), { method: "POST" });
-        if (r.ok) { S.favs.add(uid); b.classList.add("on"); }
-      }
-    } catch {}
-  });
-  return a;
-}
+      <label class="switch-row">
+        <div>
+          <div class="switch-row-title">严格相关度过滤（strict）</div>
+          <div class="switch-row-desc">过滤无关热门推荐与低相关性噪音条目，保留高精准结果</div>
+        </div>
+        <input type="checkbox" id="cfgStrict" checked>
+      </label>
 
-function openPlayer(it) {
-  const m = $("#player");
-  const stage = $("#pStage");
-  if (it.embed) {
-    stage.innerHTML = `<iframe src="${esc(it.embed)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe>`;
-  } else if (it.media_proxy && it.media_proxy[0]) {
-    stage.innerHTML = `<video src="${esc(it.media_proxy[0])}" controls autoplay loop playsinline></video>`;
-  }
-  $("#pTitle").textContent = it.title || "";
-  $("#pLink").href = it.url || "#";
-  m.classList.add("open");
-  document.body.classList.add("modal");
-}
-function closeModal(id) {
-  const m = $("#" + id);
-  if (!m) return;
-  m.classList.remove("open");
-  if (id === "player") $("#pStage").innerHTML = "";
-  if (id === "tgModal" && S.qrTimer) { clearInterval(S.qrTimer); S.qrTimer = null; }
-  if (!$$(".modal-bg.open").length) document.body.classList.remove("modal");
-}
+      <button type="button" class="btn-primary" id="cfgSaveBtn">保存并热生效</button>
+      <div id="cfgMsg" class="form-msg"></div>
+    </div>
+  </div>
 
-async function runSearch(reset) {
-  if (S.view === "favs") return;
-  if (reset) {
-    S.page = 1; S.done = false; S.items = new Map(); S.counts = {};
-    $("#grid").innerHTML = "";
-    S.req++;
-    S.loading = false;
-  }
-  if (S.loading || S.done) return;
-  S.loading = true;
-  const reqId = S.req;
-  setStatus(`并发检索 ${S.sources.size} 个源中…`);
-  const params = new URLSearchParams({
-    q: S.q, page: String(S.page), sort: S.sort,
-    sources: [...S.sources].join(","),
-    tg_filter: S.tgFilter,
-    auto_translate: S.autoTranslate ? "1" : "0",
-  });
-  if (S.view === "offline") params.set("offline", "1");
-  let data;
-  try {
-    const r = await fetch("/api/search?" + params.toString());
-    data = await r.json();
-  } catch (e) {
-    S.loading = false;
-    setStatus("请求失败：" + e.message);
-    return;
-  }
-  if (reqId !== S.req) return;
-  S.loading = false;
-  if (S.page === 1) renderTrBar(data.translations);
-  const items = data.items || [];
-  if (data.counts) {
-    for (const [k, v] of Object.entries(data.counts)) S.counts[k] = (S.counts[k] || 0) + v;
-    renderSources();
-  }
-  const grid = $("#grid");
-  for (const it of items) {
-    if (S.items.has(it.uid)) continue;
-    S.items.set(it.uid, it);
-    grid.appendChild(cardEl(it));
-  }
-  if (!items.length || S.page >= 30) S.done = true;
-  const hitSrcs = Object.values(data.counts || {}).filter((n) => n > 0).length;
-  const errs = data.errors || [];
-  const sec = data.elapsed_ms ? ` · ${(data.elapsed_ms / 1000).toFixed(1)}s` : "";
-  setStatus(`累计 ${S.items.size} 条（本页 ${items.length} 条 · 命中 ${hitSrcs} 源${sec}）` + (errs.length ? " · 异常: " + errs.slice(0, 4).join(" | ") : ""));
-  S.page++;
-}
+  <!-- Toast Rack -->
+  <div class="toast-rack" id="toastRack" aria-live="polite"></div>
 
-function startSearch(reset) {
-  S.view = "search";
-  S.q = $("#q").value.trim();
-  setActiveMode();
-  store.pushHist(S.q);
-  updateDatalist();
-  try {
-    const u = new URL(location.href);
-    if (S.q) u.searchParams.set("q", S.q); else u.searchParams.delete("q");
-    if (S.category && S.category !== "all") u.searchParams.set("cat", S.category); else u.searchParams.delete("cat");
-    history.replaceState(null, "", u);
-  } catch {}
-  runSearch(reset !== false);
-}
-
-async function showFavs() {
-  S.view = "favs"; S.req++; S.loading = false; S.done = true; S.page = 1;
-  setActiveMode();
-  $("#grid").innerHTML = "";
-  let items = [];
-  try { items = await loadFavs(); } catch {}
-  for (const it of items) { S.items.set(it.uid, it); $("#grid").appendChild(cardEl(it)); }
-  setStatus("收藏 " + items.length + " 条");
-}
-
-// ---------------- TG 极搜弹窗交互 ---------------- #
-async function openTgModal() {
-  $("#tgMsg").textContent = "";
-  const r = await fetch("/api/tg/status");
-  const st = await r.json();
-  updateTgBadge(st);
-  $("#tgApiId").value = st.api_id || "";
-  $("#tgApiHash").value = "";
-  $("#tgBots").value = (st.bots || ["kuai", "jisou"]).join(", ");
-  $("#tgProxy").value = st.proxy || "";
-  $("#tgModal").classList.add("open");
-  document.body.classList.add("modal");
-}
-
-async function saveTgConfig() {
-  $("#tgMsg").className = "msg"; $("#tgMsg").textContent = "保存中…";
-  const r = await fetch("/api/tg/config", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      api_id: $("#tgApiId").value.trim(),
-      api_hash: $("#tgApiHash").value.trim(),
-      bots: $("#tgBots").value.trim(),
-      proxy: $("#tgProxy").value.trim(),
-    }),
-  });
-  const d = await r.json();
-  if (d.error) { $("#tgMsg").className = "msg err"; $("#tgMsg").textContent = d.error; return; }
-  updateTgBadge(d);
-  $("#tgMsg").className = "msg ok"; $("#tgMsg").textContent = "配置已保存！现在可点击「生成登录二维码」或使用手机号登录。";
-}
-
-async function startQr() {
-  if (S.qrTimer) { clearInterval(S.qrTimer); S.qrTimer = null; }
-  $("#qr2faRow").style.display = "none";
-  $("#tgMsg").className = "msg"; $("#tgMsg").textContent = "正在向 Telegram 请求二维码…";
-  const r = await fetch("/api/tg/qr/start", { method: "POST" });
-  const d = await r.json();
-  if (d.error) { $("#tgMsg").className = "msg err"; $("#tgMsg").textContent = d.error; return; }
-  if (d.status === "authorized") {
-    updateTgBadge(await (await fetch("/api/tg/status")).json());
-    renderSources();
-    $("#tgMsg").className = "msg ok"; $("#tgMsg").textContent = "已登录！";
-    return;
-  }
-  if (d.svg) $("#qrImg").innerHTML = d.svg;
-  $("#tgMsg").textContent = "请用手机 Telegram 扫描二维码…";
-  S.qrTimer = setInterval(async () => {
-    try {
-      const pr = await fetch("/api/tg/qr/poll");
-      const pd = await pr.json();
-      if (pd.status === "authorized") {
-        clearInterval(S.qrTimer); S.qrTimer = null;
-        const st = await (await fetch("/api/tg/status")).json();
-        updateTgBadge(st); renderSources();
-        $("#tgMsg").className = "msg ok"; $("#tgMsg").textContent = "🎉 扫码登录成功！现在可以直接使用纸飞机极搜了。";
-      } else if (pd.status === "need_2fa") {
-        clearInterval(S.qrTimer); S.qrTimer = null;
-        $("#qr2faRow").style.display = "";
-        $("#tgMsg").className = "msg"; $("#tgMsg").textContent = pd.message || "请输入两步验证密码";
-      } else if (pd.status === "expired" || pd.status === "error") {
-        clearInterval(S.qrTimer); S.qrTimer = null;
-        $("#tgMsg").className = "msg err"; $("#tgMsg").textContent = pd.message || "二维码已过期";
-      }
-    } catch {}
-  }, 1500);
-}
-
-// ---------------- 设置弹窗 ---------------- #
-async function openCfgModal() {
-  $("#cfgMsg").textContent = "";
-  const r = await fetch("/api/config");
-  const cfg = await r.json();
-  $("#cfgProxy").value = cfg.proxy || "";
-  $("#cfgTtl").value = cfg.cache_ttl ?? 300;
-  $("#cfgRedgifs").value = (cfg.sources?.redgifs?.user_token) || "";
-  $("#cfgTgChannels").value = ((cfg.sources?.tg_web?.channels) || []).join("\n");
-  $("#cfgModal").classList.add("open");
-  document.body.classList.add("modal");
-}
-
-const io = new IntersectionObserver((entries) => {
-  for (const e of entries) {
-    if (e.isIntersecting && !S.loading && !S.done && (S.view === "search" || S.view === "offline")) runSearch(false);
-  }
-}, { rootMargin: "900px 0px" });
-
-(async () => {
-  try { await loadSources(); } catch { setStatus("无法连接本地服务（请确认 python server.py 在运行）"); return; }
-  try { await loadFavs(); } catch {}
-  updateDatalist();
-  io.observe($("#sentinel"));
-
-  const usp = new URLSearchParams(location.search);
-  const initCat = usp.get("cat") || "all";
-  selectCategory(S.categories.some((c) => c.id === initCat) ? initCat : "all", false);
-
-  $("#brandHome").addEventListener("click", () => { $("#q").value = ""; selectCategory("all", false); startSearch(true); });
-  $("#sf").addEventListener("submit", (e) => { e.preventDefault(); startSearch(true); });
-  updateTrBtn();
-  $("#trBtn").addEventListener("click", () => {
-    S.autoTranslate = !S.autoTranslate;
-    try { localStorage.setItem("prism_auto_tr", S.autoTranslate ? "1" : "0"); } catch {}
-    updateTrBtn();
-    if (!S.autoTranslate) renderTrBar(null);
-    if (S.view !== "favs") runSearch(true);
-  });
-  $("#sort").addEventListener("change", () => { S.sort = $("#sort").value; if (S.view !== "favs") runSearch(true); });
-  $("#favBtn").addEventListener("click", () => { if (S.view === "favs") { S.view = "search"; setActiveMode(); runSearch(true); } else showFavs(); });
-  $("#idxBtn").addEventListener("click", () => {
-    if (S.view === "offline") { S.view = "search"; setActiveMode(); runSearch(true); }
-    else { S.q = $("#q").value.trim(); S.view = "offline"; setActiveMode(); runSearch(true); }
-  });
-  $("#tgBtn").addEventListener("click", openTgModal);
-  $("#cfgBtn").addEventListener("click", openCfgModal);
-  $("#pclose").addEventListener("click", () => closeModal("player"));
-  $$(".mclose[data-close]").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.close)));
-  $$(".modal-bg").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) closeModal(m.id); }));
-
-  $$("#tgBar .tgpill").forEach((b) => b.addEventListener("click", () => {
-    S.tgFilter = b.dataset.tgf || "";
-    $$("#tgBar .tgpill").forEach((x) => x.classList.toggle("on", x === b));
-    if (S.view !== "favs") runSearch(true);
-  }));
-  $("#tgDirectJump").addEventListener("click", (e) => {
-    const kw = $("#q").value.trim();
-    if (kw && navigator.clipboard) navigator.clipboard.writeText(kw).catch(() => {});
-    if (window.pywebview) { e.preventDefault(); openExternal($("#tgDirectJump").href); }
-  });
-
-  $("#localFilter").addEventListener("input", (e) => { S.localFilter = e.target.value.trim(); applyClientFilter(); });
-  $$("#kfilt button").forEach((b) => b.addEventListener("click", () => {
-    S.kindFilter = b.dataset.k || "";
-    $$("#kfilt button").forEach((x) => x.classList.toggle("on", x === b));
-    applyClientFilter();
-  }));
-
-  $$("#tgLoginArea .tab").forEach((t) => t.addEventListener("click", () => {
-    $$("#tgLoginArea .tab").forEach((x) => x.classList.toggle("on", x === t));
-    $("#paneQr").style.display = t.dataset.t === "qr" ? "" : "none";
-    $("#panePhone").style.display = t.dataset.t === "phone" ? "" : "none";
-  }));
-  $("#tgSaveBtn").addEventListener("click", saveTgConfig);
-  $("#qrStartBtn").addEventListener("click", startQr);
-  $("#qr2faBtn").addEventListener("click", async () => {
-    const r = await fetch("/api/tg/2fa", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("#qr2faPwd").value }) });
-    const d = await r.json();
-    if (d.error) { $("#tgMsg").className = "msg err"; $("#tgMsg").textContent = d.error; return; }
-    updateTgBadge(await (await fetch("/api/tg/status")).json()); renderSources();
-    $("#tgMsg").className = "msg ok"; $("#tgMsg").textContent = "两步验证通过，已连接！";
-  });
-  $("#tgSendCodeBtn").addEventListener("click", async () => {
-    $("#tgMsg").className = "msg"; $("#tgMsg").textContent = "发送验证码中…";
-    const r = await fetch("/api/tg/phone/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: $("#tgPhone").value.trim() }) });
-    const d = await r.json();
-    $("#tgMsg").className = d.error ? "msg err" : "msg ok";
-    $("#tgMsg").textContent = d.error || "验证码已发送到你的 Telegram App，请查收！";
-  });
-  $("#tgVerifyBtn").addEventListener("click", async () => {
-    const r = await fetch("/api/tg/phone/verify", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone: $("#tgPhone").value.trim(), code: $("#tgCode").value.trim(), password: $("#tgPwd").value }),
-    });
-    const d = await r.json();
-    if (d.error) { $("#tgMsg").className = "msg err"; $("#tgMsg").textContent = d.error; return; }
-    if (d.status === "need_2fa") { $("#tgMsg").className = "msg"; $("#tgMsg").textContent = d.message; return; }
-    updateTgBadge(await (await fetch("/api/tg/status")).json()); renderSources();
-    $("#tgMsg").className = "msg ok"; $("#tgMsg").textContent = "🎉 登录成功！";
-  });
-  $("#tgLogoutBtn").addEventListener("click", async () => {
-    const r = await fetch("/api/tg/logout", { method: "POST" });
-    updateTgBadge(await r.json()); renderSources();
-    $("#tgMsg").className = "msg"; $("#tgMsg").textContent = "已断开连接并清理本地会话。";
-  });
-
-  $("#cfgSaveBtn").addEventListener("click", async () => {
-    const r = await fetch("/api/config", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        proxy: $("#cfgProxy").value.trim(),
-        cache_ttl: Number($("#cfgTtl").value || 300),
-        redgifs_token: $("#cfgRedgifs").value.trim(),
-        tg_channels: $("#cfgTgChannels").value.trim(),
-      }),
-    });
-    const d = await r.json();
-    $("#cfgMsg").className = d.error ? "msg err" : "msg ok";
-    $("#cfgMsg").textContent = d.error || "设置已保存并热生效！";
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      const open = $$(".modal-bg.open");
-      if (open.length) closeModal(open[open.length - 1].id);
-      else if (document.activeElement === $("#q")) $("#q").blur();
-    }
-    const typing = /input|textarea|select/i.test((document.activeElement || {}).tagName || "");
-    if ((e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) {
-      e.preventDefault(); $("#q").focus(); $("#q").select();
-    }
-  });
-
-  const qp = usp.get("q");
-  if (qp) $("#q").value = qp;
-  startSearch(true);
-})();
-</script>
+  <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

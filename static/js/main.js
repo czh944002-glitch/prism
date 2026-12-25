@@ -1,0 +1,1003 @@
+// Prism 2.0 — Main Entry Module (Zero-Build Native ES Modules)
+
+import { PRISM_LOGO_SVG, icon } from "./icons.js";
+import {
+  CATEGORY_LABELS,
+  PRIMARY_CATEGORIES,
+  S,
+  TG_TYPE_OPTIONS,
+  esc,
+  isTextOnlyTgItem,
+  matchesClientFilters,
+  normalizeItem,
+  store,
+} from "./state.js";
+import {
+  abortActiveSearch,
+  addFav,
+  fetchFavs,
+  fetchSources,
+  openExternal,
+  removeFav,
+  startSearchRequest,
+} from "./api.js";
+import {
+  cleanupAllCardPreviews,
+  createTgRowCard,
+  createVideoCard,
+  renderShimmerSkeletons,
+  syncCardFavState,
+} from "./cards.js";
+import {
+  closeAllDrawers,
+  initDrawers,
+  isDrawerOpen,
+  openDetailDrawer,
+  openFavsDrawer,
+  refreshDetailFav,
+  renderFavsList,
+} from "./drawer.js";
+import {
+  closeSourcePopover,
+  initSourcePopover,
+  isSourcePopoverOpen,
+  renderSourcePopover,
+  updateSourceTriggerLabel,
+} from "./popover.js";
+import {
+  closeTopModal,
+  initModals,
+  openCfgModal,
+  openPlayerModal,
+  openTgModal,
+  updateTgUI,
+} from "./modals.js";
+import { renderWelcomeCanvas } from "./welcome.js";
+
+const $ = (id) => document.getElementById(id);
+
+// ---------------- Toast Helper ----------------
+
+function showToast(text, kind = "") {
+  const rack = $("toastRack");
+  if (!rack || !text) return;
+  const el = document.createElement("div");
+  el.className = "toast" + (kind ? " " + kind : "");
+  el.textContent = text;
+  rack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 180ms ease";
+    setTimeout(() => el.remove(), 200);
+  }, 2400);
+}
+
+// ---------------- UI Sync Helpers ----------------
+
+function updateDatalist() {
+  const dl = $("histList");
+  if (!dl) return;
+  dl.innerHTML = store
+    .getHist()
+    .map((h) => `<option value="${esc(h)}"></option>`)
+    .join("");
+}
+
+function updateSearchPlaceholder() {
+  const input = $("q");
+  if (!input) return;
+  const label = CATEGORY_LABELS[S.category] || "全网";
+  if (S.category === "telegram") {
+    input.placeholder = "在「纸飞机极搜」中搜索资源、频道、群组或关键词…";
+  } else if (S.category === "jav") {
+    input.placeholder = "输入番号（如 SSIS-001）、演员名或中文字幕关键词…";
+  } else if (S.category !== "all") {
+    input.placeholder = `在「${label}」中搜索关键词…`;
+  } else {
+    input.placeholder = "搜片 / 番号 / Cos 创作者 / 纸飞机极搜…";
+  }
+}
+
+function updateClearBtn() {
+  const q = $("q")?.value || "";
+  $("clearQueryBtn")?.classList.toggle("visible", q.length > 0);
+}
+
+function updateTranslateCapsule() {
+  const btn = $("trCapsule");
+  if (!btn) return;
+  btn.classList.toggle("on", S.autoTranslate);
+  btn.title = S.autoTranslate
+    ? "自动译搜已开启：中文词自动翻译发给海外源，同时保留原词给中文与纸飞机源"
+    : "自动译搜已关闭：按原词直接检索所有源";
+  const lbl = btn.querySelector("span");
+  if (lbl) lbl.textContent = S.autoTranslate ? "译搜" : "原词";
+}
+
+function updateIntentPill(intent, tr) {
+  const pill = $("intentPill");
+  if (!pill) return;
+
+  if (intent && intent.label) {
+    pill.textContent = intent.label;
+    pill.className = "intent-pill visible";
+    const tips = [];
+    if (intent.code) tips.push(`识别番号: ${intent.code}`);
+    if (tr && tr.used && tr.en) tips.push(`海外源译词: ${tr.en}`);
+    pill.title = tips.join(" · ") || intent.label;
+    return;
+  }
+
+  if (tr && tr.used && tr.en && tr.en !== tr.orig) {
+    pill.textContent = `译: ${tr.en}`;
+    pill.className = "intent-pill visible is-tr";
+    pill.title = `原词「${tr.orig}」→ 海外源「${tr.en}」`;
+    return;
+  }
+
+  pill.className = "intent-pill";
+  pill.textContent = "";
+  pill.title = "";
+}
+
+function updateStreamMeta() {
+  const wrap = $("streamMeta");
+  const textEl = $("streamMetaText");
+  if (!wrap || !textEl) return;
+
+  if (S.view === "welcome") {
+    wrap.classList.remove("streaming");
+    const total = S.allSources.length;
+    textEl.textContent = total ? `${total} 源就绪` : "就绪";
+    return;
+  }
+
+  if (S.view === "offline") {
+    wrap.classList.remove("streaming");
+    textEl.textContent = `本地索引 · ${S.items.size} 条`;
+    return;
+  }
+
+  wrap.classList.toggle("streaming", S.streaming);
+  const { completed, totalSources, dedupCount, elapsedMs, cached } = S.stream;
+  const totalSrc = totalSources || S.selectedSources.size;
+  const visibleCount = countVisibleItems();
+
+  const parts = [];
+  if (totalSrc > 0) {
+    parts.push(`${Math.min(completed, totalSrc)}/${totalSrc} 源`);
+  }
+  parts.push(`${S.streaming ? "已返回" : "共"} ${visibleCount} 条`);
+  if (dedupCount > 0) {
+    parts.push(`折叠 ${dedupCount} 重复`);
+  }
+  if (!S.streaming && elapsedMs > 0) {
+    parts.push(cached ? "缓存命中" : `${(elapsedMs / 1000).toFixed(1)}s`);
+  }
+  textEl.textContent = parts.join(" · ");
+}
+
+function updateFavBadge() {
+  const el = $("favCount");
+  if (el) el.textContent = S.favs.size ? String(S.favs.size) : "";
+}
+
+function updateOfflineBtn() {
+  $("offlineBtn")?.classList.toggle("active", S.view === "offline");
+}
+
+function updateTgToolbarVisibility() {
+  const bar = $("tgToolbar");
+  if (!bar) return;
+  bar.classList.toggle("show", S.category === "telegram");
+}
+
+function showWelcomeView() {
+  abortActiveSearch();
+  cleanupAllCardPreviews();
+  S.view = "welcome";
+  S.loading = false;
+  S.streaming = false;
+  S.done = true;
+  S.q = "";
+  S.reqId++;
+
+  $("welcomeView")?.classList.remove("hidden");
+  $("resultsView")?.classList.add("hidden");
+  $("inlineFilterWrap")?.classList.remove("visible");
+
+  updateIntentPill(null, null);
+  updateOfflineBtn();
+  updateStreamMeta();
+  renderWelcomeCanvas(welcomeHooks);
+
+  try {
+    const u = new URL(location.href);
+    u.searchParams.delete("q");
+    if (S.category && S.category !== "all") u.searchParams.set("cat", S.category);
+    else u.searchParams.delete("cat");
+    history.replaceState(null, "", u);
+  } catch {}
+}
+
+function showResultsView() {
+  $("welcomeView")?.classList.add("hidden");
+  $("resultsView")?.classList.remove("hidden");
+  $("inlineFilterWrap")?.classList.add("visible");
+  updateOfflineBtn();
+}
+
+// ---------------- Rendering Results (Video Grid vs TG List) ----------------
+
+const cardHooks = {
+  onOpenDetail: (it) => openDetailDrawer(it),
+  onToggleFav: (it) => handleToggleFav(it),
+  onToast: (msg, kind) => showToast(msg, kind),
+};
+
+function countVisibleItems() {
+  let n = 0;
+  for (const uid of S.itemOrder) {
+    const it = S.items.get(uid);
+    if (it && matchesClientFilters(it)) n++;
+  }
+  return n;
+}
+
+function renderEmptyState(title, desc, showRetry = false) {
+  const empty = $("emptyState");
+  if (!empty) return;
+  empty.style.display = "";
+  empty.innerHTML = `
+    <div class="empty-state">
+      <div class="empty-state-ico">${icon("inbox", "icon icon-lg")}</div>
+      <h3>${esc(title)}</h3>
+      <p>${esc(desc)}</p>
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+        ${showRetry ? `<button type="button" class="btn-primary" id="emptyRetryBtn">${icon("refresh", "icon icon-sm")}<span>强制刷新重搜</span></button>` : ""}
+        <button type="button" class="btn-secondary" id="emptyResetFiltersBtn">清除筛选条件</button>
+      </div>
+    </div>
+  `;
+  empty.querySelector("#emptyRetryBtn")?.addEventListener("click", () => {
+    const prevFresh = S.fresh;
+    S.fresh = true;
+    runSearch(true);
+    S.fresh = prevFresh;
+  });
+  empty.querySelector("#emptyResetFiltersBtn")?.addEventListener("click", () => {
+    resetQuickAndLocalFilters();
+    renderAllCurrentItems();
+  });
+}
+
+function hideEmptyState() {
+  const empty = $("emptyState");
+  if (empty) {
+    empty.style.display = "none";
+    empty.innerHTML = "";
+  }
+}
+
+function renderAllCurrentItems() {
+  const videoGrid = $("videoGrid");
+  const tgWrap = $("tgListWrap");
+  const tgList = $("tgList");
+  const tgSecHead = $("tgSectionHead");
+  if (!videoGrid || !tgWrap || !tgList) return;
+
+  cleanupAllCardPreviews(videoGrid);
+  videoGrid.innerHTML = "";
+  tgList.innerHTML = "";
+
+  const videoFrag = document.createDocumentFragment();
+  const tgFrag = document.createDocumentFragment();
+  let videoCount = 0;
+  let tgCount = 0;
+
+  for (const uid of S.itemOrder) {
+    const it = S.items.get(uid);
+    if (!it || !matchesClientFilters(it)) continue;
+    if (isTextOnlyTgItem(it)) {
+      tgFrag.appendChild(createTgRowCard(it, cardHooks));
+      tgCount++;
+    } else {
+      videoFrag.appendChild(createVideoCard(it, cardHooks));
+      videoCount++;
+    }
+  }
+
+  videoGrid.style.display = videoCount > 0 ? "" : "none";
+  videoGrid.appendChild(videoFrag);
+
+  tgWrap.style.display = tgCount > 0 ? "" : "none";
+  if (tgSecHead) {
+    tgSecHead.style.display = videoCount > 0 && tgCount > 0 ? "" : "none";
+    const cntSpan = tgSecHead.querySelector("span:last-child");
+    if (cntSpan) cntSpan.textContent = `${tgCount} 条`;
+  }
+  tgList.appendChild(tgFrag);
+
+  if (videoCount === 0 && tgCount === 0 && !S.streaming && !S.loading) {
+    if (S.items.size > 0) {
+      renderEmptyState("当前筛选条件下无匹配结果", "已返回条目均被快捷条件或二次过滤隐藏，可清空筛选条件查看全部结果。", false);
+    } else {
+      renderEmptyState(
+        "未检索到匹配结果",
+        S.selectedSources.size === 0
+          ? "当前未勾选任何来源，请点击「来源筛选」选择至少一个来源。"
+          : "可以尝试更换关键词、切换分类、开启「译搜」或强制刷新缓存重试。",
+        S.selectedSources.size > 0
+      );
+    }
+  } else {
+    hideEmptyState();
+  }
+
+  updateStreamMeta();
+}
+
+function appendStreamedItems(newItems) {
+  const videoGrid = $("videoGrid");
+  const tgWrap = $("tgListWrap");
+  const tgList = $("tgList");
+  const tgSecHead = $("tgSectionHead");
+  if (!videoGrid || !tgWrap || !tgList) return;
+
+  // Clear shimmer skeletons as soon as first real item arrives
+  if (videoGrid.dataset.skeleton === "1") {
+    videoGrid.innerHTML = "";
+    delete videoGrid.dataset.skeleton;
+  }
+  hideEmptyState();
+
+  const videoFrag = document.createDocumentFragment();
+  const tgFrag = document.createDocumentFragment();
+  let addedVideo = 0;
+  let addedTg = 0;
+
+  for (const raw of newItems) {
+    const it = normalizeItem(raw);
+    if (!it) continue;
+
+    if (S.items.has(it.uid)) {
+      // Update existing record (e.g., dedup merged alternatives or refined score)
+      S.items.set(it.uid, it);
+      continue;
+    }
+
+    S.items.set(it.uid, it);
+    S.itemOrder.push(it.uid);
+
+    if (!matchesClientFilters(it)) continue;
+
+    if (isTextOnlyTgItem(it)) {
+      tgFrag.appendChild(createTgRowCard(it, cardHooks));
+      addedTg++;
+    } else {
+      videoFrag.appendChild(createVideoCard(it, cardHooks));
+      addedVideo++;
+    }
+  }
+
+  if (addedVideo > 0) {
+    videoGrid.style.display = "";
+    videoGrid.appendChild(videoFrag);
+  }
+  if (addedTg > 0) {
+    tgWrap.style.display = "";
+    tgList.appendChild(tgFrag);
+  }
+  if (tgSecHead) {
+    const hasV = videoGrid.children.length > 0;
+    const hasT = tgList.children.length > 0;
+    tgSecHead.style.display = hasV && hasT ? "" : "none";
+    const cntSpan = tgSecHead.querySelector("span:last-child");
+    if (cntSpan) cntSpan.textContent = `${tgList.children.length} 条`;
+  }
+}
+
+function updateFooterText(text) {
+  const el = $("streamFooterText");
+  if (el) el.textContent = text || "";
+}
+
+// ---------------- Search & Streaming Orchestration ----------------
+
+function runSearch(reset = true) {
+  if (S.view === "welcome") S.view = "search";
+
+  if (reset) {
+    abortActiveSearch();
+    cleanupAllCardPreviews();
+    S.page = 1;
+    S.done = false;
+    S.items = new Map();
+    S.itemOrder = [];
+    S.sourceStats = new Map();
+    S.stream = {
+      completed: 0,
+      totalSources: S.selectedSources.size,
+      total: 0,
+      dedupCount: 0,
+      intent: null,
+      tr: null,
+      cached: false,
+      elapsedMs: 0,
+      errors: [],
+    };
+    S.reqId++;
+    S.loading = false;
+    S.streaming = false;
+  }
+
+  if (S.loading || S.done) return;
+
+  if (S.selectedSources.size === 0 && S.view !== "offline") {
+    showResultsView();
+    renderAllCurrentItems();
+    return;
+  }
+
+  showResultsView();
+  S.loading = true;
+  S.streaming = S.view !== "offline";
+  const reqId = S.reqId;
+  const pageNum = S.page;
+
+  const videoGrid = $("videoGrid");
+  const tgWrap = $("tgListWrap");
+  if (reset && videoGrid) {
+    hideEmptyState();
+    if (tgWrap) tgWrap.style.display = "none";
+    videoGrid.style.display = "";
+    videoGrid.dataset.skeleton = "1";
+    renderShimmerSkeletons(videoGrid, 12);
+  }
+
+  updateStreamMeta();
+  updateFooterText(pageNum === 1 ? `正在并发检索 ${S.selectedSources.size} 个源…` : `加载第 ${pageNum} 页…`);
+
+  const opts = {
+    q: S.q,
+    cat: S.category,
+    sources: [...S.selectedSources],
+    sort: S.sort,
+    page: pageNum,
+    tgType: S.tgType,
+    tgPages: S.tgPages,
+    fresh: S.fresh,
+    strict: S.strict,
+    autoTranslate: S.autoTranslate,
+    offline: S.view === "offline",
+  };
+
+  startSearchRequest(opts, {
+    onMeta(meta) {
+      if (reqId !== S.reqId || !meta) return;
+      if (meta.total_sources != null) S.stream.totalSources = Number(meta.total_sources);
+      S.stream.intent = meta.intent || null;
+      S.stream.tr = meta.tr || null;
+      updateIntentPill(S.stream.intent, S.stream.tr);
+      updateStreamMeta();
+    },
+
+    onBatch(batch) {
+      if (reqId !== S.reqId || !batch) return;
+      if (batch.source && batch.stat) {
+        S.sourceStats.set(batch.source, batch.stat);
+      }
+      if (batch.completed != null) S.stream.completed = Number(batch.completed);
+      if (batch.total_sources != null) S.stream.totalSources = Number(batch.total_sources);
+      if (batch.total != null) S.stream.total = Number(batch.total);
+      if (batch.dedup_count != null) S.stream.dedupCount = Number(batch.dedup_count);
+
+      if (Array.isArray(batch.items) && batch.items.length > 0) {
+        appendStreamedItems(batch.items);
+      }
+      updateStreamMeta();
+      if (isSourcePopoverOpen()) renderSourcePopover();
+    },
+
+    onDone(done) {
+      if (reqId !== S.reqId) return;
+      S.loading = false;
+      S.streaming = false;
+
+      if (videoGrid && videoGrid.dataset.skeleton === "1") {
+        videoGrid.innerHTML = "";
+        delete videoGrid.dataset.skeleton;
+      }
+
+      if (done) {
+        if (done.stats && typeof done.stats === "object") {
+          for (const [src, st] of Object.entries(done.stats)) {
+            S.sourceStats.set(src, st);
+          }
+          if (S.stream.completed < Object.keys(done.stats).length) {
+            S.stream.completed = Object.keys(done.stats).length;
+          }
+        }
+        if (done.intent !== undefined) S.stream.intent = done.intent;
+        if (done.tr !== undefined) S.stream.tr = done.tr;
+        if (done.dedup_count != null) S.stream.dedupCount = Number(done.dedup_count);
+        if (done.cached != null) S.stream.cached = Boolean(done.cached);
+        if (done.elapsed_ms != null) S.stream.elapsedMs = Number(done.elapsed_ms);
+        if (Array.isArray(done.errors)) S.stream.errors = done.errors;
+
+        updateIntentPill(S.stream.intent, S.stream.tr);
+
+        const finalItems = Array.isArray(done.items) ? done.items : null;
+        if (finalItems) {
+          if (pageNum === 1) {
+            // Reconcile final relevance-sorted & deduplicated list cleanly
+            S.items = new Map();
+            S.itemOrder = [];
+            for (const raw of finalItems) {
+              const it = normalizeItem(raw);
+              if (!it || S.items.has(it.uid)) continue;
+              S.items.set(it.uid, it);
+              S.itemOrder.push(it.uid);
+            }
+            renderAllCurrentItems();
+          } else {
+            let added = 0;
+            const prevSize = S.items.size;
+            appendStreamedItems(finalItems);
+            added = S.items.size - prevSize;
+            if (added === 0) S.done = true;
+          }
+          if (!finalItems.length) S.done = true;
+        } else {
+          renderAllCurrentItems();
+        }
+      } else {
+        renderAllCurrentItems();
+      }
+
+      if (S.view === "offline" || pageNum >= 20) S.done = true;
+      S.page = pageNum + 1;
+
+      if (isSourcePopoverOpen()) renderSourcePopover();
+      updateStreamMeta();
+
+      const errCount = [...S.sourceStats.values()].filter((x) => x && x.error).length;
+      if (S.items.size > 0) {
+        updateFooterText(
+          S.done
+            ? `已展示全部 ${S.items.size} 条结果` + (errCount ? `（${errCount} 个源超时或异常，可在来源筛选查看）` : "")
+            : "向下滚动自动加载更多"
+        );
+      } else {
+        updateFooterText("");
+      }
+    },
+
+    onError(err) {
+      if (reqId !== S.reqId) return;
+      S.loading = false;
+      S.streaming = false;
+      if (videoGrid && videoGrid.dataset.skeleton === "1") {
+        videoGrid.innerHTML = "";
+        delete videoGrid.dataset.skeleton;
+      }
+      renderEmptyState("检索连接失败", `无法获取搜索结果：${err?.message || "请确认本地 Prism 服务正在运行"}`, true);
+      updateStreamMeta();
+      updateFooterText("");
+    },
+  });
+}
+
+function submitSearch(query, optionalCat) {
+  const input = $("q");
+  if (typeof query === "string" && input) {
+    input.value = query;
+  }
+  const cleanQ = (input?.value || "").trim();
+  updateClearBtn();
+
+  if (optionalCat && optionalCat !== S.category) {
+    selectCategory(optionalCat, false);
+  }
+
+  if (!cleanQ && S.view !== "offline") {
+    showWelcomeView();
+    return;
+  }
+
+  S.q = cleanQ;
+  if (S.view === "welcome") S.view = "search";
+  store.pushHist(cleanQ);
+  updateDatalist();
+
+  try {
+    const u = new URL(location.href);
+    if (S.q) u.searchParams.set("q", S.q);
+    else u.searchParams.delete("q");
+    if (S.category && S.category !== "all") u.searchParams.set("cat", S.category);
+    else u.searchParams.delete("cat");
+    history.replaceState(null, "", u);
+  } catch {}
+
+  runSearch(true);
+}
+
+// ---------------- Categories & Quick Filters ----------------
+
+function renderCategoryPills() {
+  const wrap = $("catPills");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+
+  for (const cat of PRIMARY_CATEGORIES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cat-pill" + (S.category === cat.id ? " on" : "");
+    btn.dataset.cat = cat.id;
+    btn.textContent = cat.label;
+    btn.addEventListener("click", () => selectCategory(cat.id, true));
+    wrap.appendChild(btn);
+  }
+}
+
+function selectCategory(catId, triggerIfActive = true) {
+  S.category = catId || "all";
+  document.querySelectorAll("#catPills .cat-pill").forEach((el) => {
+    el.classList.toggle("on", el.dataset.cat === S.category);
+  });
+
+  S.selectedSources.clear();
+  if (S.category === "all") {
+    for (const s of S.allSources) {
+      if (s.enabled !== false) S.selectedSources.add(s.name);
+    }
+  } else {
+    for (const s of S.allSources) {
+      if (s.category === S.category) S.selectedSources.add(s.name);
+    }
+  }
+
+  updateSourceTriggerLabel();
+  updateTgToolbarVisibility();
+  updateSearchPlaceholder();
+  if (isSourcePopoverOpen()) renderSourcePopover();
+
+  if (S.view === "welcome") {
+    renderWelcomeCanvas(welcomeHooks);
+    return;
+  }
+
+  if (triggerIfActive && (S.q || S.view === "offline")) {
+    try {
+      const u = new URL(location.href);
+      if (S.category !== "all") u.searchParams.set("cat", S.category);
+      else u.searchParams.delete("cat");
+      history.replaceState(null, "", u);
+    } catch {}
+    runSearch(true);
+  }
+}
+
+function resetQuickAndLocalFilters() {
+  S.quickFilters = { hd1080: false, subZh: false, long10m: false, hasPreview: false };
+  S.localFilter = "";
+  const lf = $("localFilterInput");
+  if (lf) lf.value = "";
+  document.querySelectorAll("#quickFilters .qf-pill").forEach((b) => b.classList.remove("on"));
+}
+
+function renderTgToolbar() {
+  const pillsWrap = $("tgTypePills");
+  if (!pillsWrap) return;
+  pillsWrap.innerHTML = "";
+  for (const opt of TG_TYPE_OPTIONS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tg-pill" + (S.tgType === opt.value ? " on" : "");
+    btn.dataset.tgtype = opt.value;
+    btn.textContent = opt.label;
+    btn.addEventListener("click", () => {
+      S.tgType = opt.value;
+      pillsWrap.querySelectorAll(".tg-pill").forEach((x) => x.classList.toggle("on", x === btn));
+      if (S.view !== "welcome" && S.q) runSearch(true);
+    });
+    pillsWrap.appendChild(btn);
+  }
+}
+
+// ---------------- Favorites Logic ----------------
+
+async function reloadFavs() {
+  try {
+    const d = await fetchFavs();
+    const list = (d.items || []).map((x) => normalizeItem(x)).filter(Boolean);
+    S.favItems = list;
+    S.favs = new Set(list.map((i) => i.uid));
+    updateFavBadge();
+  } catch {}
+}
+
+async function handleToggleFav(it) {
+  if (!it || !it.uid) return;
+  const uid = it.uid;
+  try {
+    if (S.favs.has(uid)) {
+      await removeFav(uid);
+      S.favs.delete(uid);
+      S.favItems = S.favItems.filter((x) => x.uid !== uid);
+      syncCardFavState(uid, false);
+      refreshDetailFav(uid);
+      renderFavsList($("favDrawerSearch")?.value.trim() || "");
+      updateFavBadge();
+      if (S.view === "welcome") renderWelcomeCanvas(welcomeHooks);
+      showToast("已取消收藏");
+    } else {
+      const ok = await addFav(uid);
+      if (ok) {
+        S.favs.add(uid);
+        S.favItems = [it, ...S.favItems.filter((x) => x.uid !== uid)];
+        syncCardFavState(uid, true);
+        refreshDetailFav(uid);
+        renderFavsList($("favDrawerSearch")?.value.trim() || "");
+        updateFavBadge();
+        if (S.view === "welcome") renderWelcomeCanvas(welcomeHooks);
+        showToast("已加入我的收藏", "ok");
+      } else {
+        showToast("收藏失败，条目未落库", "err");
+      }
+    }
+  } catch {
+    showToast("收藏请求失败", "err");
+  }
+}
+
+// ---------------- Welcome Hooks ----------------
+
+const welcomeHooks = {
+  onSearchQuery: (q, cat) => submitSearch(q, cat),
+  onOpenFavs: () => openFavsDrawer(),
+  onOpenTgModal: () => openTgModal(),
+  onSelectCategory: (cat) => {
+    selectCategory(cat, false);
+    $("q")?.focus();
+  },
+  onToggleOffline: () => toggleOfflineMode(),
+  onHistUpdated: () => updateDatalist(),
+};
+
+function toggleOfflineMode() {
+  if (S.view === "offline") {
+    if (S.q) {
+      S.view = "search";
+      updateOfflineBtn();
+      runSearch(true);
+    } else {
+      showWelcomeView();
+    }
+  } else {
+    S.q = ($("q")?.value || "").trim();
+    S.view = "offline";
+    updateOfflineBtn();
+    runSearch(true);
+  }
+}
+
+// ---------------- Bootstrap ----------------
+
+async function bootstrap() {
+  // Inject static SVG icons into header shell
+  const brandLogoSlot = $("brandLogoSlot");
+  if (brandLogoSlot) brandLogoSlot.innerHTML = PRISM_LOGO_SVG;
+
+  const iconSlots = [
+    ["searchIconSlot", "search", "icon icon-sm"],
+    ["clearIconSlot", "x", "icon icon-sm"],
+    ["trIconSlot", "languages", "icon icon-sm"],
+    ["sortChevronSlot", "chevronDown", "icon icon-sm"],
+    ["tgBtnIconSlot", "send", "icon icon-sm"],
+    ["favBtnIconSlot", "star", "icon icon-sm"],
+    ["offlineBtnIconSlot", "database", "icon icon-sm"],
+    ["cfgBtnIconSlot", "settings", "icon icon-sm"],
+    ["srcFilterIconSlot", "sliders", "icon icon-sm"],
+    ["inlineFilterIconSlot", "filter", "icon icon-sm"],
+    ["tgJumpIconSlot", "send", "icon icon-sm"],
+    ["detailCloseIconSlot", "x", "icon icon-sm"],
+    ["favsCloseIconSlot", "x", "icon icon-sm"],
+    ["playerCloseIconSlot", "x", "icon icon-sm"],
+    ["tgModalCloseIconSlot", "x", "icon icon-sm"],
+    ["cfgModalCloseIconSlot", "x", "icon icon-sm"],
+  ];
+  for (const [id, name, cls] of iconSlots) {
+    const el = $(id);
+    if (el) el.innerHTML = icon(name, cls);
+  }
+
+  renderCategoryPills();
+  renderTgToolbar();
+  updateTranslateCapsule();
+  updateDatalist();
+
+  // Initialize sub-modules
+  initDrawers({
+    onToggleFav: (it) => handleToggleFav(it),
+    onOpenPlayer: (it) => openPlayerModal(it),
+    onSearchQuery: (q) => submitSearch(q),
+    onReloadFavs: () => reloadFavs(),
+    onToast: (msg, kind) => showToast(msg, kind),
+  });
+
+  initSourcePopover({
+    onSourcesChanged: () => {
+      if (S.view === "welcome") {
+        renderWelcomeCanvas(welcomeHooks);
+      } else if (S.q || S.view === "offline") {
+        runSearch(true);
+      }
+    },
+    onToast: (msg, kind) => showToast(msg, kind),
+  });
+
+  initModals({
+    onSearchQuery: (q) => submitSearch(q),
+    onToast: (msg, kind) => showToast(msg, kind),
+  });
+
+  // Load backend sources + favorites
+  try {
+    const d = await fetchSources();
+    S.allSources = d.sources || [];
+    S.sourceMap = new Map(S.allSources.map((s) => [s.name, s]));
+    S.categories = d.categories || [];
+    updateTgUI(d.tg || {});
+  } catch {
+    showToast("无法连接本地 Prism 服务，请确认后端已启动", "err");
+  }
+
+  await reloadFavs();
+
+  // Wire header controls
+  $("brandHome")?.addEventListener("click", () => {
+    const qInput = $("q");
+    if (qInput) qInput.value = "";
+    updateClearBtn();
+    resetQuickAndLocalFilters();
+    selectCategory("all", false);
+    showWelcomeView();
+  });
+
+  $("searchForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitSearch();
+  });
+
+  $("q")?.addEventListener("input", updateClearBtn);
+  $("clearQueryBtn")?.addEventListener("click", () => {
+    const qInput = $("q");
+    if (qInput) {
+      qInput.value = "";
+      qInput.focus();
+    }
+    updateClearBtn();
+    if (S.view !== "welcome") showWelcomeView();
+  });
+
+  $("trCapsule")?.addEventListener("click", () => {
+    S.autoTranslate = !S.autoTranslate;
+    store.setAutoTranslate(S.autoTranslate);
+    updateTranslateCapsule();
+    if (S.view !== "welcome" && S.q) runSearch(true);
+  });
+
+  $("sortSelect")?.addEventListener("change", (e) => {
+    S.sort = e.target.value || "relevance";
+    if (S.view !== "welcome" && (S.q || S.view === "offline")) runSearch(true);
+  });
+
+  $("tgBtn")?.addEventListener("click", openTgModal);
+  $("favBtn")?.addEventListener("click", openFavsDrawer);
+  $("offlineBtn")?.addEventListener("click", toggleOfflineMode);
+  $("cfgBtn")?.addEventListener("click", openCfgModal);
+
+  $("tgPagesSelect")?.addEventListener("change", (e) => {
+    S.tgPages = Number(e.target.value) || 1;
+    if (S.view !== "welcome" && S.q) runSearch(true);
+  });
+
+  $("tgDirectJump")?.addEventListener("click", (e) => {
+    const kw = ($("q")?.value || "").trim();
+    if (kw && navigator.clipboard) {
+      navigator.clipboard.writeText(kw).catch(() => {});
+      showToast(`已复制「${kw}」并唤起纸飞机`);
+    }
+    if (window.pywebview) {
+      e.preventDefault();
+      openExternal(e.currentTarget.href);
+    }
+  });
+
+  // Quick condition capsules (1080P+ / 中文字幕 / 10分钟+ / 有预览)
+  document.querySelectorAll("#quickFilters .qf-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.qf;
+      if (!key || !(key in S.quickFilters)) return;
+      S.quickFilters[key] = !S.quickFilters[key];
+      btn.classList.toggle("on", S.quickFilters[key]);
+      if (S.view !== "welcome") renderAllCurrentItems();
+    });
+  });
+
+  $("localFilterInput")?.addEventListener("input", (e) => {
+    S.localFilter = e.target.value.trim();
+    if (S.view !== "welcome") renderAllCurrentItems();
+  });
+
+  // Infinite Scroll Sentinel
+  const sentinel = $("sentinel");
+  if (sentinel && "IntersectionObserver" in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (
+            entry.isIntersecting &&
+            S.view === "search" &&
+            !S.loading &&
+            !S.streaming &&
+            !S.done &&
+            S.items.size > 0
+          ) {
+            runSearch(false);
+          }
+        }
+      },
+      { rootMargin: "720px 0px" }
+    );
+    io.observe(sentinel);
+  }
+
+  // Global keyboard shortcuts (Ctrl+K / / / Esc)
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (closeTopModal()) return;
+      if (isDrawerOpen()) {
+        closeAllDrawers();
+        return;
+      }
+      if (isSourcePopoverOpen()) {
+        closeSourcePopover();
+        return;
+      }
+      if (document.activeElement === $("q")) $("q").blur();
+      return;
+    }
+
+    const activeTag = (document.activeElement?.tagName || "").toLowerCase();
+    const typing = activeTag === "input" || activeTag === "textarea" || activeTag === "select";
+    if ((e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) {
+      e.preventDefault();
+      const qInput = $("q");
+      if (qInput) {
+        qInput.focus();
+        qInput.select();
+      }
+    }
+  });
+
+  // Apply URL query parameters (?q=...&cat=...) from browser extension / deep links
+  const usp = new URLSearchParams(location.search);
+  const initCat = usp.get("cat") || "all";
+  const validCat = initCat in CATEGORY_LABELS ? initCat : "all";
+  selectCategory(validCat, false);
+
+  const initQ = (usp.get("q") || "").trim();
+  if (initQ) {
+    const qInput = $("q");
+    if (qInput) qInput.value = initQ;
+    updateClearBtn();
+    submitSearch(initQ);
+  } else {
+    // Empty query: show minimalist Warm Obsidian Welcome Canvas (no blind-scan!)
+    showWelcomeView();
+  }
+}
+
+bootstrap();

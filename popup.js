@@ -7,23 +7,26 @@ function normalizeBase(v) {
   return String(v || DEFAULT_BASE).trim().replace(/\/+$/, "");
 }
 
-async function check(base) {
+function setStatus(state, text) {
   const st = $("#st");
-  st.className = "st";
-  st.textContent = "检查服务中…";
+  const txt = $("#stText");
+  if (st) st.className = "st" + (state ? " " + state : "");
+  if (txt) txt.textContent = text;
+}
+
+async function check(base) {
+  setStatus("", "检查本地服务中…");
   try {
     const r = await fetch(base + "/health", { cache: "no-store" });
     const j = await r.json();
     if (j && j.ok) {
-      st.textContent = `● 服务在线 · ${j.source_count || (j.sources || []).length} 个源就绪`;
-      st.className = "st on";
+      const count = j.source_count || (j.sources || []).length;
+      setStatus("on", `服务在线 · ${count} 个源就绪`);
     } else {
-      st.textContent = "○ 服务异常";
-      st.className = "st off";
+      setStatus("off", "服务状态异常");
     }
-  } catch (e) {
-    st.textContent = "○ 服务未启动（先运行 python server.py）";
-    st.className = "st off";
+  } catch {
+    setStatus("off", "服务未启动（先运行 python server.py 或 Prism.vbs）");
   }
 }
 
@@ -49,6 +52,13 @@ $("#base").addEventListener("change", async () => {
   check(b);
 });
 
+$("#openHome").addEventListener("click", async () => {
+  const base = normalizeBase($("#base").value);
+  await chrome.storage.sync.set({ base });
+  chrome.tabs.create({ url: base + "/" });
+  window.close();
+});
+
 $("#f").addEventListener("submit", async (e) => {
   e.preventDefault();
   const q = $("#q").value.trim();
@@ -58,6 +68,6 @@ $("#f").addEventListener("submit", async (e) => {
   if (q) params.set("q", q);
   if (selectedCat && selectedCat !== "all") params.set("cat", selectedCat);
   const qs = params.toString();
-  chrome.tabs.create({ url: qs ? `${base}/?${qs}` : base });
+  chrome.tabs.create({ url: qs ? `${base}/?${qs}` : base + "/" });
   window.close();
 });
