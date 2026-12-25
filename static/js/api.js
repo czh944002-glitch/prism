@@ -62,6 +62,101 @@ export async function translateText(text, tl = "zh-CN") {
   return r.json();
 }
 
+export async function translateBatch(texts, tl = "zh-CN", signal) {
+  const list = Array.isArray(texts) ? texts : [];
+  if (!list.length) return { ok: true, translations: [] };
+  try {
+    const r = await fetch("/api/translate/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts: list, tl }),
+      signal,
+      cache: "no-store",
+    });
+    if (r.status === 404 || r.status === 405 || r.status === 501) {
+      return { ok: false, unsupported: true, translations: [] };
+    }
+    if (!r.ok) {
+      return { ok: false, unsupported: false, translations: [] };
+    }
+    const data = await r.json();
+    if (data && data.ok && Array.isArray(data.translations)) {
+      return data;
+    }
+    return { ok: false, unsupported: false, translations: [] };
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    return { ok: false, unsupported: false, translations: [] };
+  }
+}
+
+export async function fetchSubtitleStatus() {
+  try {
+    const r = await fetch("/api/subtitles/status", { cache: "no-store" });
+    if (r.status === 404 || r.status === 405 || r.status === 501) {
+      return { ok: false, unsupported: true, available: false };
+    }
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (!r.ok) {
+      return {
+        ok: false,
+        unsupported: false,
+        available: false,
+        error: (data && data.error) || `HTTP ${r.status}`,
+      };
+    }
+    return data || { ok: false, unsupported: false, available: false };
+  } catch (err) {
+    return { ok: false, unsupported: false, available: false, error: err?.message || "网络异常" };
+  }
+}
+
+export async function testSubtitleTranslation(payload) {
+  try {
+    const r = await fetch("/api/subtitles/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+      cache: "no-store",
+    });
+    if (r.status === 404 || r.status === 405 || r.status === 501) {
+      return { ok: false, unsupported: true, error: "后端尚未启用实时字幕翻译测试接口" };
+    }
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (!r.ok) {
+      return {
+        ok: false,
+        unsupported: false,
+        error: (data && data.error) || `HTTP ${r.status}`,
+      };
+    }
+    return data || { ok: false, error: "翻译测试响应异常" };
+  } catch (err) {
+    return { ok: false, unsupported: false, error: err?.message || "请求失败" };
+  }
+}
+
+export function buildSubtitleStreamUrl({ sid, t = 0, lang = "auto", mode = "zh" }) {
+  const sec = Math.max(0, Number(t) || 0);
+  const params = new URLSearchParams({
+    sid: String(sid || ""),
+    t: String(Math.round(sec * 10) / 10),
+    lang: String(lang || "auto"),
+    mode: mode === "bilingual" ? "bilingual" : "zh",
+  });
+  return `/api/subtitles/stream?${params.toString()}`;
+}
+
 export async function fetchConfig() {
   const r = await fetch("/api/config", { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);

@@ -204,6 +204,8 @@ export const S = {
   items: new Map(), // uid -> normalized item
   itemOrder: [], // ordered uid list
   translatedTitles: new Map(), // uid -> zh string
+  titleTrCache: new Map(), // raw title -> zh string (cross-search dedup)
+  autoTranslatedUids: new Set(), // uids translated via lightweight batch subtitle
 
   favs: new Set(),
   favItems: [],
@@ -328,9 +330,22 @@ export function matchesClientFilters(it) {
   return true;
 }
 
+export function hasJapaneseKana(text) {
+  return /[\u3040-\u309f\u30a0-\u30ff]/.test(String(text || ""));
+}
+
 export function needsTitleTranslation(title) {
   if (!title) return false;
   return !/[\u4e00-\u9fff]{3,}/.test(title) && /[A-Za-z\u3040-\u30ff]{4,}/.test(title);
+}
+
+export function shouldAutoTranslateCard(it, currentCategory = S.category) {
+  if (!it || !it.title) return false;
+  const title = String(it.title).trim();
+  if (title.length < 3) return false;
+  if (hasJapaneseKana(title)) return true;
+  const isJav = currentCategory === "jav" || it.category === "jav";
+  return Boolean(isJav && needsTitleTranslation(title));
 }
 
 export function canInlinePlay(it) {

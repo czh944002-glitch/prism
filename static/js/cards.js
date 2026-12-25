@@ -1,8 +1,147 @@
 // Video Cards (16:9 Full-Bleed Cinema), TG Structured Rows & Warm Shimmer Skeletons
 
 import { COVER_FALLBACK_URI, icon } from "./icons.js";
-import { S, esc, fmtDur, fmtNum, needsTitleTranslation } from "./state.js";
-import { openExternal, translateText } from "./api.js";
+import { S, esc, fmtDur, fmtNum, needsTitleTranslation, shouldAutoTranslateCard } from "./state.js";
+import { openExternal, translateBatch, translateText } from "./api.js";
+
+const BATCH_SIZE = 16;
+const BATCH_DEBOUNCE_MS = 160;
+
+let batchUnsupported = false;
+let batchDebounceTimer = null;
+let batchAbortCtrl = null;
+let batchSeq = 0;
+const pendingByTitle = new Map(); // rawTitle -> Set<uid>
+const inFlightTitles = new Set();
+
+function isDistinctTranslation(orig, zh) {
+  const a = String(orig || "").trim().toLowerCase();
+  const b = String(zh || "").trim().toLowerCase();
+  return Boolean(b && a !== b);
+}
+
+function applyCardAutoSubtitle(uid, origTitle, zh) {
+  if (!isDistinctTranslation(origTitle, zh)) return;
+  const cleanZh = String(zh).trim();
+  S.titleTrCache.set(origTitle, cleanZh);
+
+  if (!S.translatedTitles.has(uid)) {
+    S.translatedTitles.set(uid, cleanZh);
+    S.autoTranslatedUids.add(uid);
+  }
+
+  const card = document.querySelector(`.vcard[data-uid="${CSS.escape(uid)}"]`);
+  if (!card) return;
+  if (card.querySelector(".vcard-zh")) return;
+
+  const titleEl = card.querySelector(".vcard-title");
+  if (!titleEl) return;
+  const zhEl = document.createElement("div");
+  zhEl.className = "vcard-zh is-auto";
+  zhEl.title = cleanZh;
+  zhEl.textContent = cleanZh;
+  titleEl.after(zhEl);
+}
+
+export function cancelPendingCardSubtitles() {
+  batchSeq++;
+  if (batchDebounceTimer) {
+    clearTimeout(batchDebounceTimer);
+    batchDebounceTimer = null;
+  }
+  if (batchAbortCtrl) {
+    try {
+      batchAbortCtrl.abort();
+    } catch {}
+    batchAbortCtrl = null;
+  }
+  pendingByTitle.clear();
+  inFlightTitles.clear();
+}
+
+async function flushCardSubtitleBatch() {
+  batchDebounceTimer = null;
+  if (batchUnsupported || pendingByTitle.size === 0) return;
+
+  const mySeq = batchSeq;
+  const entries = [...pendingByTitle.entries()];
+  pendingByTitle.clear();
+
+  const ctrl = new AbortController();
+  batchAbortCtrl = ctrl;
+
+  try {
+    for (let offset = 0; offset < entries.length; offset += BATCH_SIZE) {
+      if (mySeq !== batchSeq || batchUnsupported || ctrl.signal.aborted) break;
+      const chunk = entries.slice(offset, offset + BATCH_SIZE);
+      const texts = chunk.map(([t]) => t);
+      texts.forEach((t) => inFlightTitles.add(t));
+
+      let res = null;
+      try {
+        res = await translateBatch(texts, "zh-CN", ctrl.signal);
+      } finally {
+        texts.forEach((t) => inFlightTitles.delete(t));
+      }
+
+      if (mySeq !== batchSeq || ctrl.signal.aborted) break;
+      if (!res || res.unsupported) {
+        if (res && res.unsupported) batchUnsupported = true;
+        break;
+      }
+      if (!res.ok || !Array.isArray(res.translations)) continue;
+
+      for (let i = 0; i < chunk.length; i++) {
+        const [origTitle, uidSet] = chunk[i];
+        const zh = res.translations[i];
+        if (!isDistinctTranslation(origTitle, zh)) continue;
+        S.titleTrCache.set(origTitle, String(zh).trim());
+        for (const uid of uidSet) {
+          applyCardAutoSubtitle(uid, origTitle, zh);
+        }
+      }
+    }
+  } catch (err) {
+    if (!err || err.name !== "AbortError") {
+      // Silently ignore translation batch errors to keep search UX uninterrupted
+    }
+  } finally {
+    if (batchAbortCtrl === ctrl) batchAbortCtrl = null;
+    if (mySeq === batchSeq && !batchUnsupported && pendingByTitle.size > 0 && !batchDebounceTimer) {
+      batchDebounceTimer = setTimeout(flushCardSubtitleBatch, BATCH_DEBOUNCE_MS);
+    }
+  }
+}
+
+export function scheduleCardSubtitleBatch(items) {
+  if (batchUnsupported || !Array.isArray(items) || !items.length) return;
+
+  let queuedAny = false;
+  for (const it of items) {
+    if (!it || !it.uid || !it.title) continue;
+    if (!shouldAutoTranslateCard(it, S.category)) continue;
+
+    const title = String(it.title).trim();
+    const cached = S.translatedTitles.get(it.uid) || S.titleTrCache.get(title);
+    if (cached) {
+      applyCardAutoSubtitle(it.uid, title, cached);
+      continue;
+    }
+
+    if (inFlightTitles.has(title)) continue;
+    let uidSet = pendingByTitle.get(title);
+    if (!uidSet) {
+      uidSet = new Set();
+      pendingByTitle.set(title, uidSet);
+    }
+    uidSet.add(it.uid);
+    queuedAny = true;
+  }
+
+  if (queuedAny && !batchDebounceTimer && !batchAbortCtrl) {
+    batchDebounceTimer = setTimeout(flushCardSubtitleBatch, BATCH_DEBOUNCE_MS);
+  }
+}
 
 function buildBottomLeftBadge(it) {
   const parts = [esc(it.source_name || it.source)];
@@ -57,7 +196,16 @@ export function createVideoCard(it, hooks) {
   const imgSrc = it.thumb_resolved || COVER_FALLBACK_URI;
   const previewUrl = it.preview_resolved || "";
   const canTr = needsTitleTranslation(it.title);
-  const cachedZh = S.translatedTitles.get(it.uid) || "";
+  const cachedFromUid = S.translatedTitles.get(it.uid) || "";
+  const cachedFromTitle = !cachedFromUid && it.title ? S.titleTrCache.get(String(it.title).trim()) || "" : "";
+  const cachedZh = cachedFromUid || cachedFromTitle;
+  const isAutoZh = Boolean(
+    cachedZh && (S.autoTranslatedUids.has(it.uid) || (!cachedFromUid && cachedFromTitle))
+  );
+  if (cachedFromTitle && !cachedFromUid) {
+    S.translatedTitles.set(it.uid, cachedFromTitle);
+    S.autoTranslatedUids.add(it.uid);
+  }
   const altsCount = (it.alternatives || []).length;
 
   const metaParts = [];
@@ -102,7 +250,11 @@ export function createVideoCard(it, hooks) {
     </div>
     <div class="vcard-body">
       <h3 class="vcard-title" title="${esc(it.title)}">${esc(it.title || "(无标题)")}</h3>
-      ${cachedZh ? `<div class="vcard-zh">${esc(cachedZh)}</div>` : ""}
+      ${
+        cachedZh
+          ? `<div class="vcard-zh${isAutoZh ? " is-auto" : ""}" title="${esc(cachedZh)}">${esc(cachedZh)}</div>`
+          : ""
+      }
       <div class="vcard-meta">${metaParts.join("")}</div>
     </div>
   `;
@@ -188,6 +340,13 @@ export function createVideoCard(it, hooks) {
       e.preventDefault();
       e.stopPropagation();
       if (S.translatedTitles.has(it.uid)) {
+        const zhEl = card.querySelector(".vcard-zh");
+        if (zhEl && zhEl.classList.contains("is-auto")) {
+          zhEl.classList.remove("is-auto");
+          S.autoTranslatedUids.delete(it.uid);
+          hooks.onToast?.("已展开完整中文标题");
+          return;
+        }
         hooks.onToast?.("已翻译为中文");
         return;
       }
@@ -196,12 +355,17 @@ export function createVideoCard(it, hooks) {
         const d = await translateText(it.title || "", "zh-CN");
         if (d && d.translated) {
           S.translatedTitles.set(it.uid, d.translated);
+          S.autoTranslatedUids.delete(it.uid);
+          if (it.title) S.titleTrCache.set(String(it.title).trim(), d.translated);
           let zhEl = card.querySelector(".vcard-zh");
           if (!zhEl) {
             zhEl = document.createElement("div");
             zhEl.className = "vcard-zh";
             card.querySelector(".vcard-title").after(zhEl);
+          } else {
+            zhEl.classList.remove("is-auto");
           }
+          zhEl.title = d.translated;
           zhEl.textContent = d.translated;
         }
       } catch {
