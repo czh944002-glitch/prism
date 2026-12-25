@@ -130,15 +130,24 @@ SUBTITLE_CONFIG_DEFAULTS: dict[str, Any] = {
 SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2
 BYTES_PER_SEC = SAMPLE_RATE * BYTES_PER_SAMPLE  # 32000 bytes/sec
-FIRST_CHUNK_MIN_SEC = 8.0
-FIRST_CHUNK_MAX_SEC = 10.0
-NEXT_CHUNK_MIN_SEC = 12.0
-NEXT_CHUNK_MAX_SEC = 15.0
+FIRST_CHUNK_MIN_SEC = 4.0
+FIRST_CHUNK_MAX_SEC = 6.5
+NEXT_CHUNK_MIN_SEC = 8.0
+NEXT_CHUNK_MAX_SEC = 12.0
 SILENCE_WINDOW_SEC = 0.25
 SILENCE_RMS_THRESHOLD = 0.008
-EMPTY_CHUNK_RMS_THRESHOLD = 0.003
+EMPTY_CHUNK_RMS_THRESHOLD = 0.0025
+VAD_FALLBACK_RMS_THRESHOLD = 0.012
 HEARTBEAT_SEC = 10.0
 CACHE_MAX_ENTRIES = 32
+
+_VAD_PARAMETERS: dict[str, Any] = {
+    "threshold": 0.30,
+    "min_speech_duration_ms": 150,
+    "min_silence_duration_ms": 300,
+    "speech_pad_ms": 250,
+}
+_NO_SPEECH_THRESHOLD = 0.75
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
@@ -452,6 +461,11 @@ def _terminate_proc(proc: subprocess.Popen | None) -> None:
     if proc is None:
         return
     try:
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
         if proc.stdout:
             try:
                 proc.stdout.close()
@@ -507,22 +521,342 @@ def _build_ffmpeg_env() -> dict[str, str]:
     return env
 
 
+_FFMPEG_CAPS_LOCK = threading.Lock()
+_FFMPEG_CAPS_CACHE: dict[str, dict[str, bool]] = {}
+
+_SAFE_HLS_SEG_EXTS = (
+    ".ts",
+    ".m4s",
+    ".mp4",
+    ".m4a",
+    ".aac",
+    ".ac3",
+    ".eac3",
+    ".mp3",
+    ".mpeg",
+    ".mpegts",
+    ".fmp4",
+    ".cmfa",
+    ".cmfv",
+)
+_HLS_URI_ATTR_RE = re.compile(r'URI="([^"]*)"')
+_HLS_BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)")
+
+
+def _has_ffmpeg_opt(help_text: str, opt_name: str) -> bool:
+    return bool(re.search(rf"(?:^|\s){re.escape(opt_name)}(?:\s|$)", help_text))
+
+
+def _probe_ffmpeg_caps(ffmpeg_bin: str) -> dict[str, bool]:
+    """动态探测当前 ffmpeg 支持的 HLS/HTTP 关键参数并按路径缓存。"""
+    with _FFMPEG_CAPS_LOCK:
+        cached = _FFMPEG_CAPS_CACHE.get(ffmpeg_bin)
+        if cached is not None:
+            return dict(cached)
+
+    caps: dict[str, bool] = {
+        "allowed_extensions": False,
+        "allowed_segment_extensions": False,
+        "extension_picky": False,
+        "http_persistent": False,
+        "seg_max_retry": False,
+        "protocol_whitelist": False,
+        "reconnect": False,
+        "reconnect_streamed": False,
+        "reconnect_delay_max": False,
+    }
+    run_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 5.0,
+        "env": _build_ffmpeg_env(),
+    }
+    if sys.platform == "win32":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    probed_any = False
+    try:
+        r_hls = subprocess.run([ffmpeg_bin, "-hide_banner", "-h", "demuxer=hls"], **run_kwargs)
+        out_hls = r_hls.stdout or ""
+        probed_any = True
+        for key in (
+            "allowed_extensions",
+            "allowed_segment_extensions",
+            "extension_picky",
+            "http_persistent",
+            "seg_max_retry",
+        ):
+            caps[key] = _has_ffmpeg_opt(out_hls, f"-{key}")
+    except Exception:
+        pass
+
+    try:
+        r_http = subprocess.run([ffmpeg_bin, "-hide_banner", "-h", "protocol=http"], **run_kwargs)
+        out_http = r_http.stdout or ""
+        probed_any = True
+        for key in ("reconnect", "reconnect_streamed", "reconnect_delay_max"):
+            caps[key] = _has_ffmpeg_opt(out_http, f"-{key}")
+    except Exception:
+        pass
+
+    try:
+        r_full = subprocess.run([ffmpeg_bin, "-hide_banner", "-h", "full"], **run_kwargs)
+        out_full = r_full.stdout or ""
+        probed_any = True
+        caps["protocol_whitelist"] = _has_ffmpeg_opt(out_full, "-protocol_whitelist")
+    except Exception:
+        pass
+
+    if probed_any:
+        with _FFMPEG_CAPS_LOCK:
+            _FFMPEG_CAPS_CACHE[ffmpeg_bin] = dict(caps)
+    return caps
+
+
+def _is_hls_source(input_source: str) -> bool:
+    parsed = urllib.parse.urlsplit(input_source)
+    path_low = (parsed.path or "").lower().rstrip("/")
+    if path_low.endswith((".m3u8", ".m3u", "/hls")):
+        return True
+    if parsed.query:
+        qs = urllib.parse.parse_qs(parsed.query)
+        for u in qs.get("u", []):
+            u_path = urllib.parse.urlsplit(u).path.lower().rstrip("/")
+            if u_path.endswith((".m3u8", ".m3u")):
+                return True
+    return False
+
+
+def _fetch_local_playlist_text(url: str, timeout: float = 10.0) -> str:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": "Prism-Subtitles/1.0"})
+    with opener.open(req, timeout=timeout) as resp:
+        raw = resp.read(8 * 1024 * 1024)
+    return raw.decode("utf-8", "replace")
+
+
+def _normalize_proxy_seg_url(abs_url: str, fallback_ext: str) -> str:
+    """为本机代理 /api/stream/seg 上带伪装后缀（如 .jpeg/.png）或无后缀分片补全真实媒体后缀，
+    避免 ffmpeg hls demuxer 按 URL 尾缀误判为 image2 解复用器。"""
+    parsed = urllib.parse.urlsplit(abs_url)
+    if "/api/stream/seg" not in (parsed.path or "").lower():
+        return abs_url
+    if abs_url.lower().endswith(_SAFE_HLS_SEG_EXTS):
+        return abs_url
+    sep = "&" if "?" in abs_url else "?"
+    return f"{abs_url}{sep}_f={fallback_ext}"
+
+
+def _prepare_hls_playlist_for_pipe(input_source: str, timeout: float = 10.0) -> bytes | None:
+    """预抓取本机回环 HLS VOD 清单：
+    - 主清单自动优选独立音轨或最低码率流（仅提取 16kHz 语音，显著提速）
+    - 将相对路径绝对化，并消除 .jpeg/.png 等伪装分片后缀导致的 ffmpeg image2 误判
+    若为直播流或预抓取失败则返回 None，交由 ffmpeg 直连原 URL。"""
+    try:
+        parsed = urllib.parse.urlsplit(input_source)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return None
+        if (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+            return None
+
+        cur_url = input_source
+        text = _fetch_local_playlist_text(cur_url, timeout=timeout).lstrip("\ufeff")
+        if not text.startswith("#EXTM3U"):
+            return None
+
+        # 最多展开 2 层主清单，定位到具体媒体分片清单
+        for _ in range(2):
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            if not any(ln.startswith("#EXT-X-STREAM-INF:") for ln in lines):
+                break
+
+            # 1) 若存在独立 AUDIO 轨道 URI，直接抓取纯音轨清单
+            audio_uri = ""
+            audio_default_uri = ""
+            for ln in lines:
+                if ln.startswith("#EXT-X-MEDIA:") and "TYPE=AUDIO" in ln:
+                    m_uri = _HLS_URI_ATTR_RE.search(ln)
+                    if m_uri and m_uri.group(1):
+                        if not audio_uri:
+                            audio_uri = m_uri.group(1)
+                        if "DEFAULT=YES" in ln and not audio_default_uri:
+                            audio_default_uri = m_uri.group(1)
+
+            chosen_uri = audio_default_uri or audio_uri
+            if not chosen_uri:
+                # 2) 无独立音轨时，按最低码率挑选子流以加速音频拉取
+                variants: list[tuple[int, str]] = []
+                pending_bw: int | None = None
+                for ln in lines:
+                    if ln.startswith("#EXT-X-STREAM-INF:"):
+                        m_bw = _HLS_BANDWIDTH_RE.search(ln)
+                        pending_bw = int(m_bw.group(1)) if m_bw else 10**12
+                    elif not ln.startswith("#") and pending_bw is not None:
+                        variants.append((pending_bw, ln))
+                        pending_bw = None
+                if not variants:
+                    break
+                variants.sort(key=lambda item: item[0])
+                chosen_uri = variants[0][1]
+
+            cur_url = urllib.parse.urljoin(cur_url, chosen_uri)
+            text = _fetch_local_playlist_text(cur_url, timeout=timeout).lstrip("\ufeff")
+            if not text.startswith("#EXTM3U"):
+                return None
+
+        lines = [ln.strip() for ln in text.splitlines()]
+        has_extinf = any(ln.startswith("#EXTINF:") for ln in lines)
+        is_vod = any(
+            ln == "#EXT-X-ENDLIST" or ln.startswith("#EXT-X-PLAYLIST-TYPE:VOD")
+            for ln in lines
+        )
+        if not has_extinf or not is_vod:
+            return None
+
+        is_fmp4 = any(ln.startswith("#EXT-X-MAP:") for ln in lines)
+        seg_ext = ".m4s" if is_fmp4 else ".ts"
+
+        out_lines: list[str] = []
+        for ln in lines:
+            if not ln:
+                continue
+            if ln.startswith("#"):
+                if 'URI="' in ln:
+                    is_map = ln.startswith("#EXT-X-MAP:")
+
+                    def _rewrite_attr(match: re.Match[str], _is_map: bool = is_map) -> str:
+                        raw_u = match.group(1)
+                        if not raw_u or raw_u.lower().startswith("data:"):
+                            return match.group(0)
+                        abs_u = urllib.parse.urljoin(cur_url, raw_u)
+                        if _is_map:
+                            abs_u = _normalize_proxy_seg_url(abs_u, ".mp4")
+                        return f'URI="{abs_u}"'
+
+                    ln = _HLS_URI_ATTR_RE.sub(_rewrite_attr, ln)
+                out_lines.append(ln)
+            else:
+                abs_u = urllib.parse.urljoin(cur_url, ln)
+                out_lines.append(_normalize_proxy_seg_url(abs_u, seg_ext))
+
+        return ("\n".join(out_lines) + "\n").encode("utf-8")
+    except Exception:
+        return None
+
+
+def _feed_stdin_bytes(pipe: Any, data: bytes) -> None:
+    try:
+        pipe.write(data)
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+
+class _StderrTailDrainer:
+    """后台持续消费 ffmpeg stderr，防止 Windows 管道写满死锁并保留尾部错误摘要。"""
+
+    def __init__(self, pipe: Any, max_bytes: int = 8192) -> None:
+        self._pipe = pipe
+        self._max_bytes = max_bytes
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        if pipe is not None:
+            self._thread = threading.Thread(
+                target=self._drain,
+                name="prism-ffmpeg-stderr",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def _drain(self) -> None:
+        try:
+            while True:
+                chunk = self._pipe.read(4096)
+                if not chunk:
+                    break
+                with self._lock:
+                    self._buf.extend(chunk)
+                    if len(self._buf) > self._max_bytes:
+                        del self._buf[:-self._max_bytes]
+        except Exception:
+            pass
+
+    def summary(self, timeout: float = 1.0, max_chars: int = 360) -> str:
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+        with self._lock:
+            raw = bytes(self._buf)
+        text = raw.decode("utf-8", "replace").strip()
+        if not text:
+            return ""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        tail = " | ".join(lines[-4:])
+        if len(tail) > max_chars:
+            tail = "..." + tail[-(max_chars - 3):]
+        return tail
+
+
 def _spawn_ffmpeg(ffmpeg_bin: str, input_source: str, start_sec: float = 0.0) -> subprocess.Popen:
     is_http = input_source.lower().startswith(("http://", "https://"))
+    is_hls = _is_hls_source(input_source)
+    caps = _probe_ffmpeg_caps(ffmpeg_bin)
+
+    playlist_bytes: bytes | None = None
+    if is_http and is_hls:
+        playlist_bytes = _prepare_hls_playlist_for_pipe(input_source)
+
+    use_pipe_playlist = playlist_bytes is not None
     cmd = [
         ffmpeg_bin,
         "-hide_banner",
         "-loglevel",
         "error",
-        "-nostdin",
     ]
-    if is_http:
-        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3"]
+    if not use_pipe_playlist:
+        cmd.append("-nostdin")
+
+    if caps.get("protocol_whitelist") and (is_hls or use_pipe_playlist):
+        cmd += ["-protocol_whitelist", "pipe,file,http,https,tcp,tls,crypto,data"]
+
+    if is_hls:
+        if caps.get("allowed_extensions"):
+            cmd += ["-allowed_extensions", "ALL"]
+        if caps.get("allowed_segment_extensions"):
+            cmd += ["-allowed_segment_extensions", "ALL"]
+        if caps.get("extension_picky"):
+            cmd += ["-extension_picky", "0"]
+        if caps.get("http_persistent"):
+            cmd += ["-http_persistent", "0"]
+        if caps.get("seg_max_retry"):
+            cmd += ["-seg_max_retry", "2"]
+
+    # 注意：-reconnect 属于 http 协议参数，仅在直连 HTTP URL（非 pipe:0）时传入
+    if is_http and not use_pipe_playlist:
+        if caps.get("reconnect"):
+            cmd += ["-reconnect", "1"]
+        if caps.get("reconnect_streamed"):
+            cmd += ["-reconnect_streamed", "1"]
+        if caps.get("reconnect_delay_max"):
+            cmd += ["-reconnect_delay_max", "3"]
+
+    if use_pipe_playlist:
+        cmd += ["-f", "hls"]
+
     if start_sec > 0.05:
         cmd += ["-ss", f"{start_sec:.3f}"]
+
     cmd += [
         "-i",
-        input_source,
+        "pipe:0" if use_pipe_playlist else input_source,
         "-vn",
         "-sn",
         "-dn",
@@ -537,7 +871,7 @@ def _spawn_ffmpeg(ffmpeg_bin: str, input_source: str, start_sec: float = 0.0) ->
         "pipe:1",
     ]
     kwargs: dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
+        "stdin": subprocess.PIPE if use_pipe_playlist else subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "env": _build_ffmpeg_env(),
@@ -546,6 +880,13 @@ def _spawn_ffmpeg(ffmpeg_bin: str, input_source: str, start_sec: float = 0.0) ->
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     proc = subprocess.Popen(cmd, **kwargs)
     _track_proc(proc)
+    if use_pipe_playlist and proc.stdin is not None and playlist_bytes is not None:
+        threading.Thread(
+            target=_feed_stdin_bytes,
+            args=(proc.stdin, playlist_bytes),
+            name="prism-ffmpeg-m3u8",
+            daemon=True,
+        ).start()
     return proc
 
 
@@ -603,6 +944,30 @@ _HALLUCINATION_SUBSTR = (
     "please subscribe",
     "시청해주셔서 감사",
 )
+
+_VAD_FALLBACK_FILLER_EXACT = {
+    "thankyou",
+    "thanks",
+    "bye",
+    "byebye",
+    "goodbye",
+    "you",
+    "yeah",
+    "yes",
+    "no",
+    "oh",
+    "ah",
+    "uh",
+    "um",
+    "hmm",
+    "music",
+    "applause",
+    "laughter",
+    "sigh",
+    "ありがとう",
+    "ありがとうございました",
+    "お疲れ様",
+}
 
 _PUNCT_STRIP_RE = re.compile(r"[\s\W_♪♫♬★☆・、。！？!?.,:;'\"「」『』（）()\[\]…ー～~]+", re.UNICODE)
 _REPEAT_UNIT_RE = re.compile(r"^(.{1,6}?)\1{3,}$")
@@ -1268,6 +1633,52 @@ class SubtitleEngine:
                 "error": f"GTX 翻译失败: {type(exc).__name__}: {str(exc)[:120]}",
             }
 
+    def _run_whisper_chunk(
+        self,
+        model: Any,
+        audio: Any,
+        req_lang: str,
+        chunk_rms: float,
+        stop: threading.Event,
+    ) -> tuple[list[tuple[float, float, str, float, float]], str, bool]:
+        """执行单分片 Whisper 推理；若音频能量充足但 VAD 产出 0 句，降级无 VAD 重试一次。"""
+        lang_arg = None if req_lang == "auto" else req_lang
+        detected_lang = req_lang if req_lang != "auto" else "ja"
+        used_vad_fallback = False
+
+        def _collect(vad_filter: bool) -> tuple[list[tuple[float, float, str, float, float]], str]:
+            kwargs: dict[str, Any] = {
+                "language": lang_arg,
+                "vad_filter": vad_filter,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": _NO_SPEECH_THRESHOLD,
+                "beam_size": 3,
+            }
+            if vad_filter:
+                kwargs["vad_parameters"] = dict(_VAD_PARAMETERS)
+            segs, info = model.transcribe(audio, **kwargs)
+            det = getattr(info, "language", None) or detected_lang
+            items: list[tuple[float, float, str, float, float]] = []
+            for seg in segs:
+                if stop.is_set():
+                    break
+                items.append((
+                    float(seg.start),
+                    float(seg.end),
+                    (seg.text or "").strip(),
+                    float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
+                    float(getattr(seg, "avg_logprob", 0.0) or 0.0),
+                ))
+            return items, det
+
+        with self._infer_lock:
+            raw_segments, detected_lang = _collect(vad_filter=True)
+            if not raw_segments and chunk_rms >= VAD_FALLBACK_RMS_THRESHOLD and not stop.is_set():
+                used_vad_fallback = True
+                raw_segments, detected_lang = _collect(vad_filter=False)
+
+        return raw_segments, detected_lang, used_vad_fallback
+
     def transcribe_and_translate(
         self,
         input_source: str,
@@ -1430,6 +1841,7 @@ class SubtitleEngine:
         import numpy as np
 
         proc = _spawn_ffmpeg(ffmpeg_bin, input_source, start_sec=resume_sec)
+        stderr_drainer = _StderrTailDrainer(proc.stderr)
         if proc_holder is not None:
             if proc_lock is not None:
                 with proc_lock:
@@ -1515,28 +1927,11 @@ class SubtitleEngine:
                 # Whisper 推理（若 CUDA 运行期出错则自动降级 CPU 重试）
                 raw_segments: list[tuple[float, float, str, float, float]] = []
                 detected_lang = req_lang if req_lang != "auto" else "ja"
+                used_vad_fallback = False
                 try:
-                    with self._infer_lock:
-                        segs, info = model.transcribe(
-                            audio,
-                            language=None if req_lang == "auto" else req_lang,
-                            vad_filter=True,
-                            vad_parameters={"min_silence_duration_ms": 400},
-                            condition_on_previous_text=False,
-                            no_speech_threshold=0.6,
-                            beam_size=3,
-                        )
-                        detected_lang = getattr(info, "language", None) or detected_lang
-                        for seg in segs:
-                            if stop.is_set():
-                                break
-                            raw_segments.append((
-                                float(seg.start),
-                                float(seg.end),
-                                (seg.text or "").strip(),
-                                float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
-                                float(getattr(seg, "avg_logprob", 0.0) or 0.0),
-                            ))
+                    raw_segments, detected_lang, used_vad_fallback = self._run_whisper_chunk(
+                        model, audio, req_lang, chunk_rms, stop
+                    )
                 except Exception as exc:
                     if device == "cuda" and not self._cuda_failed:
                         self._cuda_failed = True
@@ -1544,27 +1939,9 @@ class SubtitleEngine:
                             self._model = None
                             self._model_name = ""
                         model, device = self.ensure_model(whisper_model_name)
-                        with self._infer_lock:
-                            segs, info = model.transcribe(
-                                audio,
-                                language=None if req_lang == "auto" else req_lang,
-                                vad_filter=True,
-                                vad_parameters={"min_silence_duration_ms": 400},
-                                condition_on_previous_text=False,
-                                no_speech_threshold=0.6,
-                                beam_size=3,
-                            )
-                            detected_lang = getattr(info, "language", None) or detected_lang
-                            for seg in segs:
-                                if stop.is_set():
-                                    break
-                                raw_segments.append((
-                                    float(seg.start),
-                                    float(seg.end),
-                                    (seg.text or "").strip(),
-                                    float(getattr(seg, "no_speech_prob", 0.0) or 0.0),
-                                    float(getattr(seg, "avg_logprob", 0.0) or 0.0),
-                                ))
+                        raw_segments, detected_lang, used_vad_fallback = self._run_whisper_chunk(
+                            model, audio, req_lang, chunk_rms, stop
+                        )
                     else:
                         yield "error", {"message": f"语音识别异常: {exc}", "code": "ASR_FAILED"}
                         return
@@ -1572,13 +1949,22 @@ class SubtitleEngine:
                 if stop.is_set():
                     break
 
-                # 过滤幻觉与空句
+                # 过滤幻觉与空句（无 VAD 兜底路径额外防 30s 窗口越界与 BGM 短词幻觉）
                 filtered: list[tuple[float, float, str]] = []
                 for s_rel, e_rel, text, nsp, alp in raw_segments:
+                    if used_vad_fallback:
+                        if e_rel > chunk_dur + 2.0:
+                            continue
+                        if nsp > 0.72 or alp < -1.25:
+                            continue
+                        if _norm_hallucination_key(text) in _VAD_FALLBACK_FILLER_EXACT:
+                            continue
                     if not hallucination_filter.accept(text, no_speech_prob=nsp, avg_logprob=alp):
                         continue
-                    abs_s = round(chunk_start + max(0.0, s_rel), 2)
-                    abs_e = round(chunk_start + max(s_rel + 0.2, e_rel), 2)
+                    clamped_s = min(max(0.0, s_rel), max(0.0, chunk_dur - 0.1))
+                    clamped_e = min(chunk_dur, max(clamped_s + 0.2, e_rel))
+                    abs_s = round(chunk_start + clamped_s, 2)
+                    abs_e = round(chunk_start + clamped_e, 2)
                     filtered.append((abs_s, abs_e, text))
 
                 if not filtered:
@@ -1657,22 +2043,34 @@ class SubtitleEngine:
                 if eof_reached:
                     break
 
-            # 检查 ffmpeg 异常退出且完全未产出音频
-            if not stop.is_set() and chunk_index == 0 and proc.poll() not in (None, 0):
-                err_msg = ""
-                try:
-                    if proc.stderr:
-                        err_msg = proc.stderr.read(512).decode("utf-8", "replace").strip()
-                except Exception:
-                    pass
-                yield "error", {
-                    "message": f"音轨读取失败: {err_msg or f'ffmpeg 退出码 {proc.returncode}'}",
-                    "code": "FFMPEG_FAILED",
-                }
-                return
-
+            # 检查 ffmpeg 异常退出（先 wait 消除 poll() 竞态，并通过后台 drainer 读取 stderr 摘要）
             if not stop.is_set():
-                yield "done", {"total_cues": total_emitted, "eof": bool(eof_reached)}
+                rc = proc.poll()
+                if rc is None and (chunk_index == 0 or eof_reached):
+                    try:
+                        rc = proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        rc = proc.poll()
+
+                if chunk_index == 0 and rc != 0:
+                    err_summary = stderr_drainer.summary(timeout=1.0)
+                    detail = err_summary or (f"ffmpeg 退出码 {rc}" if rc is not None else "ffmpeg 未能产出音频数据")
+                    yield "error", {
+                        "message": f"音轨读取失败（无法解码当前视频流）: {detail}",
+                        "code": "FFMPEG_FAILED",
+                    }
+                    return
+
+                if chunk_index > 0 and total_emitted == 0 and eof_reached and rc not in (None, 0):
+                    err_summary = stderr_drainer.summary(timeout=1.0)
+                    detail = err_summary or f"ffmpeg 退出码 {rc}"
+                    yield "error", {
+                        "message": f"音轨读取中断: {detail}",
+                        "code": "FFMPEG_FAILED",
+                    }
+                    return
+
+                yield "done", {"total_cues": total_emitted, "eof": bool(eof_reached and rc in (None, 0))}
         finally:
             if proc_holder is not None:
                 if proc_lock is not None:
