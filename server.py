@@ -59,6 +59,7 @@ from player_resolver import (  # noqa: E402
 )
 from tg_client import TelegramJiSouManager, mask_proxy  # noqa: E402
 from translator import AutoTranslator, JAV_CODE_RE, normalize_code  # noqa: E402
+import subtitle_engine  # noqa: E402
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
@@ -67,6 +68,7 @@ DEFAULT_CONFIG = {
     "timeout": 18,
     "cache_ttl": 300,
     "auto_translate": True,
+    **subtitle_engine.SUBTITLE_CONFIG_DEFAULTS,
     "sources": SOURCE_DEFAULTS,
 }
 
@@ -946,6 +948,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._stream_playlist(qs)
             if path in ("/api/stream/mp4", "/api/stream/seg"):
                 return self._stream_media(qs, segment=path.endswith("seg"))
+            if path == "/api/subtitles/status":
+                if not self._origin_ok():
+                    return self._json({"error": "origin not allowed"}, 403)
+                with STATE.cfg_lock:
+                    cfg_snap = json.loads(json.dumps(STATE.cfg))
+                return self._json(subtitle_engine.get_status(cfg_snap))
+            if path == "/api/subtitles/stream":
+                if not self._origin_ok():
+                    return self._json({"error": "origin not allowed"}, 403)
+                with STATE.cfg_lock:
+                    cfg_snap = json.loads(json.dumps(STATE.cfg))
+                return subtitle_engine.stream_subtitles_sse(self, RESOLVER, cfg_snap, lambda: STATE.http, qs)
             if path == "/api/favs":
                 return self._json({"items": favs_list()})
             if path == "/api/config":
@@ -958,6 +972,7 @@ class Handler(BaseHTTPRequestHandler):
                     safe["sources"]["tg_jisou"]["api_hash"] = "********"
                 if safe.get("sources", {}).get("redgifs", {}).get("user_token"):
                     safe["sources"]["redgifs"]["user_token"] = "********"
+                subtitle_engine.mask_subtitle_config(safe)
                 return self._json(safe)
             if path == "/api/tg/status":
                 return self._json(STATE.tg.status())
@@ -994,6 +1009,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": ok, "uid": uid}, 200 if ok else 404)
             if path == "/api/resolve":
                 return self._json(api_resolve(body if isinstance(body, dict) else {}))
+            if path == "/api/subtitles/test":
+                with STATE.cfg_lock:
+                    cfg_snap = json.loads(json.dumps(STATE.cfg))
+                return self._json(subtitle_engine.test_translation(cfg_snap, body, lambda: STATE.http))
             if path == "/api/config":
                 with STATE.cfg_lock:
                     cfg = STATE.cfg
@@ -1017,6 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
                         for k, v in body["enabled_sources"].items():
                             if k in STATE.adapters:
                                 cfg.setdefault("sources", {}).setdefault(k, {})["enabled"] = bool(v)
+                    subtitle_engine.apply_subtitle_config(cfg, body)
                     save_config(cfg)
                 reload_runtime_from_cfg()
                 return self._json({"ok": True})

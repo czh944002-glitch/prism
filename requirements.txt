@@ -6,3 +6,6 @@ PySocks>=1.7.1
 qrcode>=7.4
 pywebview>=5.0
 yt-dlp>=2025.1.1
+
+# 可选实时中文字幕引擎（需本机 ffmpeg；NVIDIA GPU 加速可同时安装 nvidia-cublas-cu12 / nvidia-cudnn-cu12）
+faster-whisper>=1.1.0
