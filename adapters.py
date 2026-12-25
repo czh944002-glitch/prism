@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Prism 全网多源适配器集合（27 个真实可用源，按 6 大类组织）。
+"""Prism 全网多源适配器集合（30 个真实可用源，按 6 大类组织）。
 
 分类:
   tube     - 主流视频站（Pornhub / XVideos / XNXX / xHamster / EPorner / Porn300 /
              RedTube / YouPorn / Tube8 / TNAFlix / PornTrex）
-  jav      - 日韩 / JAV（MissAV 中字 / Netflav / JAVHD / JavGG）
+  jav      - 日韩 / JAV（MissAV 中字 / Jable.TV 高清 / 123AV 中字 / Netflav / JavBangers / JAVHD / JavGG）
   creator  - 福利姬 / Cos / 创作者 / 全网泄密聚合（NoodleMag / EroMe / Coomer / Kemono / RedGifs）
   anime3d  - 3D / 动漫 / 图站（Iwara / Rule34Video / e621）
   telegram - 纸飞机极搜（TG 极搜 Bot @kuai/@jisou + TG 公开全网检索）
@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import gzip
 import hashlib
 import html as html_mod
@@ -389,6 +390,33 @@ class Item:
         return d
 
 
+_SUBPAGE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="prism-subpage")
+
+
+def _fetch_paired_pages(fetch_fn, term: str, page: int) -> list[Item]:
+    """将 Prism 的第 p 页映射为站内 (2p-1, 2p) 两页并发拉取并保序去重，保证 page=1 与 page=2 零重叠。"""
+    p1, p2 = 2 * page - 1, 2 * page
+    f1 = _SUBPAGE_POOL.submit(fetch_fn, term, p1, True)
+    f2 = _SUBPAGE_POOL.submit(fetch_fn, term, p2, False)
+    batches: list[list[Item]] = []
+    err: Exception | None = None
+    for fut in (f1, f2):
+        try:
+            batches.append(fut.result() or [])
+        except Exception as exc:
+            err = exc
+    out: list[Item] = []
+    seen: set[str] = set()
+    for batch in batches:
+        for it in batch:
+            if it and it.uid not in seen:
+                seen.add(it.uid)
+                out.append(it)
+    if not out and err is not None:
+        raise err
+    return out
+
+
 class Adapter:
     name = "base"
     label = "base"
@@ -480,7 +508,12 @@ class PornHubAdapter(Adapter):
             params["o"] = "mr"
         elif sort == "long":
             params["o"] = "lg"
-        txt = self.http.get_text("https://www.pornhub.com/video/search", params=params)
+        try:
+            txt = self.http.get_text("https://www.pornhub.com/video/search", params=params)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         main = re.search(r"""<ul\b[^>]*\bid=["']videoSearchResult["'][^>]*>(.*?)</ul>""", txt, re.I | re.S)
         if not main:
             return []
@@ -789,7 +822,12 @@ class MindGeekBoxAdapter(Adapter):
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
-        txt = self.http.get_text(self.search_url, params={self.q_param: q, "page": page})
+        try:
+            txt = self.http.get_text(self.search_url, params={self.q_param: q, "page": page})
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         if _no_results(txt):
             return []
         starts = [m.start() for m in re.finditer(r'class="video-box\b', txt)]
@@ -933,14 +971,15 @@ class MissAVAdapter(Adapter):
     category = "jav"
     hosts = ("missav.live", "surrit.com", "fourhoi.com", "fivetiu.com")
     quality = 1.05
-    interval = 0.8
+    interval = 0.6
 
     def referer(self) -> str:
         return "https://missav.live/"
 
-    def _search_once(self, q: str, page: int, lang: str = "cn") -> list[Item]:
+    def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True) -> list[Item]:
         q = (q or "").strip() or "中文"
-        self.limiter.throttle(self.name, self.interval)
+        if throttle:
+            self.limiter.throttle(self.name, self.interval)
         url = f"https://missav.live/{lang}/search/" + urllib.parse.quote(q, safe="")
         params = {"page": page} if page > 1 else None
         try:
@@ -984,6 +1023,10 @@ class MissAVAdapter(Adapter):
             ))
         return out
 
+    def _search_pair(self, q: str, page: int, lang: str = "cn") -> list[Item]:
+        """单次 Prism 翻页并发拉取站内 (2p-1, 2p) 两页，吞吐从 12 条翻倍至 24 条且相邻页零重叠。"""
+        return _fetch_paired_pages(lambda term, p, thr: self._search_once(term, p, lang=lang, throttle=thr), q, page)
+
     def search(self, q, page, sort, extra=None):
         tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
         intent = (tr or {}).get("intent") or {}
@@ -991,9 +1034,11 @@ class MissAVAdapter(Adapter):
         ja = ((tr or {}).get("ja") or "").strip()
         zh_tw = ((tr or {}).get("zh_tw") or "").strip()
 
-        # 番号或纯非中文：保持单次精准请求（兼容任意 page）
-        if intent.get("code") or not CJK_RE.search(orig):
+        # 番号：保持单次精准请求；非番号纯英文/非中文：并发拉取 (2p-1, 2p)
+        if intent.get("code"):
             return self._search_once(q, page, lang="cn")
+        if not CJK_RE.search(orig):
+            return self._search_pair(q, page, lang="cn")
 
         # 中文非番号：page=1 与 page>=2 使用同一有序候选计划，避免翻页时掉回空查询或错语言
         plan: list[tuple[str, str]] = []
@@ -1030,26 +1075,33 @@ class MissAVAdapter(Adapter):
         else:
             if ja:
                 add_step("ja", ja)
-                add_step("cn", ja)
             cn_q = orig or zh_tw
             if cn_q:
                 add_step("cn", cn_q)
-            elif zh_tw:
+            if ja:
+                add_step("cn", ja)
+            if zh_tw and zh_tw != cn_q:
                 add_step("cn", zh_tw)
 
         if not plan:
-            return self._search_once(q, page, lang="cn")
+            return self._search_pair(q, page, lang="cn")
 
         out: list[Item] = []
         by_uid: dict[str, Item] = {}
         last_err: Exception | None = None
         for idx, (lang, term) in enumerate(plan[:4]):
-            if idx > 0 and len(out) >= 8:
+            if idx >= 2 and len(out) >= 24:
                 break
-            if idx >= 3 and out:
+            if idx == 1 and len(out) >= 24 and plan[0][0] == "cn":
+                break
+            if idx >= 3 and len(out) >= 12:
                 break
             try:
-                batch = self._search_once(term, page, lang=lang)
+                # 已有 20+ 条且仅作 /cn/ 补充时拉单页即可，兼顾速度与中字补全且与翻页零重叠
+                if idx > 0 and len(out) >= 20:
+                    batch = self._search_once(term, page, lang=lang)
+                else:
+                    batch = self._search_pair(term, page, lang=lang)
             except Exception as exc:
                 last_err = exc
                 continue
@@ -1069,20 +1121,244 @@ class MissAVAdapter(Adapter):
         return out
 
 
+class JableAdapter(Adapter):
+    """Jable.TV — 高清日韩 JAV 站（24 条/页，支持繁/日/番号与直接 HLS 播放）。"""
+    name = "jable"
+    label = "Jable.TV · 高清"
+    category = "jav"
+    hosts = ("jable.tv", "assets-cdn.jable.tv", "mushroomtrack.com")
+    quality = 1.02
+    interval = 1.2
+
+    def referer(self) -> str:
+        return "https://jable.tv/"
+
+    def _search_once(self, q: str, page: int) -> list[Item]:
+        q = (q or "").strip() or "黑絲"
+        self.limiter.throttle(self.name, self.interval)
+        url = f"https://jable.tv/search/{urllib.parse.quote(q, safe='')}/"
+        params = (
+            {
+                "mode": "async",
+                "function": "get_block",
+                "block_id": "list_videos_videos_list_search_result",
+                "q": q,
+                "from": f"{page:02d}",
+            }
+            if page > 1
+            else None
+        )
+        txt = ""
+        for attempt in range(2):
+            try:
+                txt = self.http.get_text(url, params=params)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return []
+                if exc.code == 403 and attempt == 0:
+                    time.sleep(1.2)
+                    continue
+                raise
+        if _no_results(txt):
+            return []
+        starts = [m.start() for m in re.finditer(r'class="video-img-box\b', txt)]
+        out, seen = [], set()
+        for i, pos in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 3200)
+            b = txt[pos:end]
+            href = _first(r'<a[^>]*href="(https?://jable\.tv/videos/[^"]+)"', b)
+            if not href:
+                continue
+            slug = href.rstrip("/").rsplit("/", 1)[-1]
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            title = _clean(_strip_tags(_first(r'<h6[^>]*class="title"[^>]*>\s*<a[^>]*>(.*?)</a>', b)))
+            if not title:
+                title = slug.upper()
+            thumb = _first(r'data-src="(https?://[^"]+)"', b)
+            if not thumb:
+                cand_img = _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+                if cand_img and "placeholder" not in cand_img:
+                    thumb = cand_img
+            prev = _first(r'data-preview="(https?://[^"]+)"', b)
+            dur = _parse_duration(_first(r'class="label"[^>]*>\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<', b))
+            sub_blk = _first(r'<p[^>]*class="sub-title"[^>]*>(.*?)</p>', b)
+            nums = re.findall(r"</svg>\s*([\d\s.,]+[KMBkmb]?)", sub_blk)
+            views = _to_int(nums[0]) if len(nums) >= 1 else None
+            likes = _to_int(nums[1]) if len(nums) >= 2 else None
+            match = JAV_CODE_RE.search(slug) or JAV_CODE_RE.search(title)
+            tags = [match[0].upper()] if match else []
+            quality = ""
+            if "中文字幕" in title or "中字" in title or "chinese" in slug.lower():
+                tags.append("中文字幕")
+                quality = "中字"
+            elif "无码" in title or "無碼" in title or "無修正" in title:
+                tags.append("无码")
+            out.append(Item(
+                uid="jable:" + slug, source=self.name, id=slug, category=self.category,
+                title=title, url=href,
+                media=[_unescape(prev)] if prev else [], thumb=_unescape(thumb),
+                duration=dur, views=views, likes=likes, tags=tags, quality=quality,
+            ))
+        return out
+
+    def search(self, q, page, sort, extra=None):
+        return self._multi_search(q, page, extra, self._search_once, min_results=16, max_queries=3)
+
+
+class Av123Adapter(Adapter):
+    """123AV — 高可用中/日/英 JAV 源（并发双分页 24 条/页，无结果返回 0 条）。"""
+    name = "123av"
+    label = "123AV · 中字"
+    category = "jav"
+    hosts = ("123av.com", "123av.me", "icdn.123av.me")
+    quality = 1.0
+    interval = 0.5
+
+    def referer(self) -> str:
+        return "https://123av.com/"
+
+    def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True) -> list[Item]:
+        q = (q or "").strip() or "中文"
+        if throttle:
+            self.limiter.throttle(self.name, self.interval)
+        url = f"https://123av.com/{lang}/search"
+        params = {"keyword": q, "page": page}
+        try:
+            txt = self.http.get_text(url, params=params)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
+        if _no_results(txt):
+            return []
+        starts = [m.start() for m in re.finditer(r'<div class="card"(?:\s|>)', txt)]
+        out, seen = [], set()
+        for i, pos in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 3500)
+            b = txt[pos:end]
+            href = _first(r'class="card__cover"[^>]*href="([^"]+/v/[^"]+)"', b) or _first(r'href="([^"]+/v/[^"]+)"', b)
+            if not href:
+                continue
+            slug = href.rstrip("/").rsplit("/", 1)[-1]
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            title = _clean(_strip_tags(_first(r'class="card__link"[^>]*>(.*?)</a>', b))) or slug.upper()
+            thumb = _first(r'class="card__img"[^>]*src="(https?://[^"]+)"', b) or _first(r'data-src="(https?://[^"]+)"', b)
+            dur = _parse_duration(_first(r'class="card__dur"[^>]*>([^<]+)<', b))
+            views = _to_int(_first(r'class="card__views"[^>]*>.*?</svg>\s*([\d.,]+[KMBkmb]?)', b))
+            match = JAV_CODE_RE.search(slug) or JAV_CODE_RE.search(title)
+            tags = [match[0].upper()] if match else []
+            quality = ""
+            if "中文字幕" in title or "中国語字幕" in title or "中字" in title:
+                tags.append("中文字幕")
+                quality = "中字"
+            if "uncensored" in slug.lower() or "无码" in title or "無碼" in title or "無修正" in title:
+                tags.append("无码")
+            out.append(Item(
+                uid="123av:" + slug, source=self.name, id=slug, category=self.category,
+                title=title, url=_fix_url(href, "https://123av.com"),
+                thumb=_unescape(thumb), duration=dur, views=views, tags=tags, quality=quality,
+            ))
+        return out
+
+    def _search_pair(self, q: str, page: int, lang: str = "cn") -> list[Item]:
+        return _fetch_paired_pages(lambda term, p, thr: self._search_once(term, p, lang=lang, throttle=thr), q, page)
+
+    def search(self, q, page, sort, extra=None):
+        tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
+        intent = (tr or {}).get("intent") or {}
+        if intent.get("code"):
+            return self._search_once(q, page, lang="cn")
+        return self._multi_search(q, page, extra, lambda qq, p: self._search_pair(qq, p, lang="cn"), min_results=20, max_queries=3)
+
+
+class JavBangersAdapter(Adapter):
+    """JavBangers — 高吞吐英文/罗马音/番号 JAV 站（单页 60-72 条，支持原生 KVS 多档 MP4 直链）。"""
+    name = "javbangers"
+    label = "JavBangers"
+    category = "jav"
+    hosts = ("javbangers.com", "cdntrex.com", "jav.cdntrex.com")
+    quality = 0.92
+    interval = 0.7
+
+    def referer(self) -> str:
+        return "https://www.javbangers.com/"
+
+    def _search_once(self, q: str, page: int) -> list[Item]:
+        q = (q or "").strip() or "jav"
+        self.limiter.throttle(self.name, self.interval)
+        slug = urllib.parse.quote(q.replace(" ", "-"), safe="-")
+        url = f"https://www.javbangers.com/search/{slug}/"
+        params = (
+            {
+                "mode": "async",
+                "function": "get_block",
+                "block_id": "list_videos_videos_list_search_result",
+                "q": q,
+                "from_videos": page,
+            }
+            if page > 1
+            else None
+        )
+        try:
+            txt = self.http.get_text(url, params=params)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
+        if _no_results(txt):
+            return []
+        starts = [m.start() for m in re.finditer(r'<div class="video-item\b', txt)]
+        out, seen = [], set()
+        for i, pos in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 3500)
+            b = txt[pos:end]
+            href = _first(r'<a[^>]*href="(https?://www\.javbangers\.com/video/\d+/[^"]+)"', b)
+            vid = _first(r'href="https?://www\.javbangers\.com/video/(\d+)/', b)
+            if not href or not vid or vid in seen:
+                continue
+            seen.add(vid)
+            title = _clean(
+                _first(r'class="inf"[^>]*>\s*<a[^>]*title="([^"]+)"', b)
+                or _first(r'<a[^>]*href="https?://www\.javbangers\.com/video/[^"]+"[^>]*title="([^"]+)"', b)
+                or _first(r'alt="([^"]+)"', b)
+            )
+            thumb = _first(r'data-original="(https?://[^"]+)"', b) or _first(r'data-src="(https?://[^"]+)"', b)
+            dur = _parse_duration(_first(r'class="durations"[^>]*>.*?(\d{1,2}:\d{2}(?::\d{2})?)', b))
+            views = _to_int(_first(r'class="viewsthumb"[^>]*>\s*([\d\s.,]+[KMBkmb]?)\s*views', b))
+            quality = _clean(_first(r'class="hd-text-icon"[^>]*>([^<]+)<', b))
+            match = JAV_CODE_RE.search(title)
+            tags = [match[0].upper()] if match else []
+            out.append(Item(
+                uid="javbangers:" + vid, source=self.name, id=vid, category=self.category,
+                title=title or vid, url=href, thumb=_unescape(thumb),
+                duration=dur, views=views, tags=tags, quality=quality or "HD",
+            ))
+        return out
+
+    def search(self, q, page, sort, extra=None):
+        return self._multi_search(q, page, extra, self._search_once, min_results=24, max_queries=2)
+
+
 class NetflavAdapter(Adapter):
     name = "netflav"
     label = "Netflav · JAV"
     category = "jav"
     hosts = ("netflav.com", "dmm.co.jp", "r18.com", "javcdn.com")
     quality = 0.96
-    interval = 0.8
+    interval = 0.6
 
     def referer(self) -> str:
         return "https://netflav.com/"
 
-    def _search_once(self, q: str, page: int) -> list[Item]:
+    def _search_once(self, q: str, page: int, throttle: bool = True) -> list[Item]:
         q = (q or "").strip() or "cosplay"
-        self.limiter.throttle(self.name, self.interval)
+        if throttle:
+            self.limiter.throttle(self.name, self.interval)
         try:
             txt = self.http.get_text("https://netflav.com/search", params={"type": "title", "keyword": q, "page": page})
         except urllib.error.HTTPError as exc:
@@ -1142,7 +1418,15 @@ class NetflavAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
-        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=3)
+        tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
+        intent = (tr or {}).get("intent") or {}
+        if intent.get("code"):
+            return self._search_once(q, page)
+        return self._multi_search(
+            q, page, extra,
+            lambda qq, p: _fetch_paired_pages(self._search_once, qq, p),
+            min_results=24, max_queries=3,
+        )
 
 
 class JavHDAdapter(Adapter):
@@ -1167,6 +1451,8 @@ class JavHDAdapter(Adapter):
             if exc.code == 404:
                 return []
             raise
+        if _no_results(txt):
+            return []
         starts = [m.start() for m in re.finditer(r'<article\b', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -1189,7 +1475,7 @@ class JavHDAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
-        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=3)
+        return self._multi_search(q, page, extra, self._search_once, min_results=18, max_queries=3)
 
 
 class JavGGAdapter(Adapter):
@@ -1213,6 +1499,8 @@ class JavGGAdapter(Adapter):
             if exc.code == 404:
                 return []
             raise
+        if _no_results(txt):
+            return []
         starts = [m.start() for m in re.finditer(r'class="result-item"', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -1236,7 +1524,7 @@ class JavGGAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
-        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=3)
+        return self._multi_search(q, page, extra, self._search_once, min_results=18, max_queries=3)
 
 
 # =========================================================================== #
@@ -2016,7 +2304,10 @@ ALL_ADAPTER_CLASSES = (
     RedGifsAdapter,
     # 日韩 / JAV
     MissAVAdapter,
+    JableAdapter,
+    Av123Adapter,
     NetflavAdapter,
+    JavBangersAdapter,
     JavHDAdapter,
     JavGGAdapter,
     # 主流视频站
@@ -2049,7 +2340,10 @@ SOURCE_DEFAULTS = {
     "kemono": {"enabled": True},
     "redgifs": {"enabled": True, "user_token": ""},
     "missav": {"enabled": True},
+    "jable": {"enabled": True},
+    "123av": {"enabled": True},
     "netflav": {"enabled": True},
+    "javbangers": {"enabled": True},
     "javhd": {"enabled": True},
     "javgg": {"enabled": True},
     "pornhub": {"enabled": True},

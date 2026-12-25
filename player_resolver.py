@@ -42,9 +42,13 @@ SESSION_MAX = 200
 RESOLVE_TIMEOUT = 45
 MAX_TEXT = 10 * 1024 * 1024
 
-JAV_HOSTS = ("missav.live", "missav.ws", "missav.ai", "missav.com", "javgg.net", "netflav.com", "javhdporn.net")
+JAV_HOSTS = (
+    "missav.live", "missav.ws", "missav.ai", "missav.com",
+    "jable.tv", "123av.com", "123av.ws",
+    "javgg.net", "netflav.com", "javhdporn.net",
+)
 # yt-dlp 没有专用解析器（或已失效），直接解析页面更快
-SCRAPE_FIRST_HOSTS = ("erome.com", "porntrex.com", "rule34video.com", "porn300.com")
+SCRAPE_FIRST_HOSTS = ("erome.com", "porntrex.com", "rule34video.com", "porn300.com", "javbangers.com")
 # 这些来源的 media 就是正片；其他来源的 media 只是几秒的悬停预览
 FULL_MEDIA_SOURCES = ("coomer", "kemono", "e621")
 TG_HOSTS = ("t.me", "telegram.me", "telegram.org", "telegram.dog")
