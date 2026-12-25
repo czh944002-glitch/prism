@@ -49,6 +49,14 @@ from adapters import (  # noqa: E402
     TelegramJiSouAdapter,
     _clean,
 )
+from player_resolver import (  # noqa: E402
+    VideoResolver,
+    fetch_text,
+    friendly_error,
+    host_of,
+    open_upstream,
+    rewrite_m3u8,
+)
 from tg_client import TelegramJiSouManager, mask_proxy  # noqa: E402
 from translator import AutoTranslator, JAV_CODE_RE, normalize_code  # noqa: E402
 
@@ -84,6 +92,7 @@ class State:
 
 
 STATE: State | None = None
+RESOLVER = VideoResolver(lambda: STATE.http)
 
 
 def load_config() -> dict:
@@ -601,6 +610,65 @@ def del_fav(uid: str) -> None:
         STATE.db.commit()
 
 
+def _seen_item(uid: str, url: str) -> dict:
+    """取回搜索时保存的条目；仅当 URL 一致才采用，避免 uid 与地址错配。"""
+    assert STATE
+    if not uid:
+        return {}
+    with STATE.db_lock:
+        row = STATE.db.execute("SELECT json FROM seen WHERE uid=?", (uid,)).fetchone()
+    item = _decode_item(row[0]) if row else None
+    return item if item and item.get("url") == url else {}
+
+
+def _stream_link(sid: str, kind: str, url: str) -> str:
+    return f"/api/stream/{kind}?sid={sid}&u={urllib.parse.quote(url, safe='')}"
+
+
+def api_resolve(params: dict) -> dict:
+    """解析视频直链；无法解析也返回普通结果（ok=false），由前端降级到内嵌或外部打开。"""
+    started = time.monotonic()
+    url, source, uid, embed = (str(params.get(k) or "").strip() for k in ("url", "source", "uid", "fallback_embed"))
+    item = _seen_item(uid, url)
+    embed = embed or item.get("embed") or ""
+    if not re.match(r"https?://", embed, re.I):
+        embed = ""
+    try:
+        if not url:
+            raise ValueError("缺少视频地址")
+        if BLOCKED_RE.search(" ".join([urllib.parse.unquote(url), item.get("title") or "", *(item.get("tags") or [])])):
+            raise PermissionError("blocked")
+        sid, video = RESOLVER.resolve(url, source or item.get("source") or "", item)
+        if BLOCKED_RE.search(video.title):
+            raise PermissionError("blocked")
+    except Exception as exc:
+        # 不带查询串，避免把签名写进日志
+        print(f"[resolve] {url.split('?')[0]} 失败: {type(exc).__name__}: {str(exc)[:200]}")
+        return {
+            "ok": False,
+            "error": "缺少视频地址" if not url else friendly_error(exc),
+            "fallback_embed": embed,
+            "fallback_url": url,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+        }
+    return {
+        "ok": True,
+        "sid": sid,
+        "title": item.get("title") or video.title,
+        "mode": video.streams[0].type,
+        "default_index": 0,
+        "qualities": [
+            {"label": s.label, "height": s.height, "type": s.type, "url": _stream_link(sid, s.type, s.url)}
+            for s in video.streams
+        ],
+        "poster": item.get("thumb_proxy") or video.poster,
+        "fallback_embed": embed,
+        "source": source or item.get("source") or "",
+        "resolved_via": video.via,
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+    }
+
+
 def _host_ok(url: str, ad: Adapter) -> bool:
     try:
         p = urllib.parse.urlparse(url)
@@ -730,6 +798,15 @@ class Handler(BaseHTTPRequestHandler):
                 })
             if path == "/api/search":
                 return self._json(api_search(qs))
+            if path == "/api/resolve":
+                # GET 不带 Origin 也会触发解析，额外拒绝浏览器标记的跨站请求
+                if not self._origin_ok() or self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+                    return self._json({"error": "origin not allowed"}, 403)
+                return self._json(api_resolve(qs))
+            if path == "/api/stream/hls":
+                return self._stream_playlist(qs)
+            if path in ("/api/stream/mp4", "/api/stream/seg"):
+                return self._stream_media(qs, segment=path.endswith("seg"))
             if path == "/api/favs":
                 return self._json({"items": favs_list()})
             if path == "/api/config":
@@ -776,6 +853,8 @@ class Handler(BaseHTTPRequestHandler):
                 uid = urllib.parse.unquote(path[len("/api/fav/"):])
                 ok = add_fav(uid)
                 return self._json({"ok": ok, "uid": uid}, 200 if ok else 404)
+            if path == "/api/resolve":
+                return self._json(api_resolve(body if isinstance(body, dict) else {}))
             if path == "/api/config":
                 with STATE.cfg_lock:
                     cfg = STATE.cfg
@@ -884,6 +963,72 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"event: error\ndata: {error}\n\n".encode())
         finally:
             events.close()
+
+    def _play_session(self, qs: dict):
+        session = RESOLVER.sessions.get(qs.get("sid", ""))
+        return session if session and session.allows(qs.get("u", "")) else None
+
+    def _stream_playlist(self, qs: dict):
+        assert STATE
+        session = self._play_session(qs)
+        if not session:
+            return self._json({"error": "播放会话无效或已过期"}, 403)
+
+        def link(kind: str, url: str) -> str:
+            session.hosts.add(host_of(url))
+            return _stream_link(qs["sid"], kind, url)
+
+        try:
+            text, final = fetch_text(STATE.http, qs["u"], session.headers, session.jar)
+            if not text.lstrip("\ufeff").startswith("#EXTM3U"):
+                raise ValueError("invalid playlist")
+            body = rewrite_m3u8(text, final, link).encode("utf-8")
+        except PermissionError as exc:
+            return self._json({"error": str(exc)}, 403)
+        except Exception as exc:
+            RESOLVER.forget(session.source_url)
+            return self._json({"error": friendly_error(exc)}, 502)
+        return self._send(200, body, "application/vnd.apple.mpegurl; charset=utf-8")
+
+    def _stream_media(self, qs: dict, segment: bool):
+        assert STATE
+        session = self._play_session(qs)
+        if not session:
+            return self._json({"error": "播放会话无效或已过期"}, 403)
+        headers = dict(session.headers)
+        byte_range = self.headers.get("Range", "")
+        if re.fullmatch(r"bytes=(?:\d+-\d*|-\d+)", byte_range, re.ASCII):
+            headers["Range"] = byte_range
+        started = False
+        try:
+            with open_upstream(STATE.http, qs["u"], headers, 30, session.jar, identity=True) as (
+                    status, upstream, chunks, _):
+                mime = (upstream.get("Content-Type") or "").split(";")[0].strip().lower()
+                if status not in (200, 206, 416) or (not segment and status != 416 and mime in (
+                        "text/html", "application/json")):
+                    RESOLVER.forget(session.source_url)
+                    return self._json({"error": f"上游拒绝或链接已失效 (HTTP {status})"}, 502)
+                if not mime.startswith(("video/", "audio/")):
+                    mime = "application/octet-stream" if segment else "video/mp4"
+                self.send_response(status)
+                started = True
+                self.send_header("Content-Type", mime)
+                names = ("Content-Range",) if status == 416 else ("Content-Length", "Content-Range", "Accept-Ranges")
+                for name in names:
+                    if upstream.get(name):
+                        self.send_header(name, upstream[name])
+                self.send_header("Cache-Control", "private, max-age=300" if segment else "no-store")
+                self.end_headers()
+                if status != 416:
+                    for chunk in chunks:
+                        self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except Exception as exc:
+            if started:
+                self.close_connection = True
+            else:
+                return self._json({"error": friendly_error(exc)}, 403 if isinstance(exc, PermissionError) else 502)
 
     def _proxy_asset(self, qs: dict, stream: bool):
         assert STATE
