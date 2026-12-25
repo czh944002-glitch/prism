@@ -1,0 +1,19 @@
+# Local database, search history, favorites
+prism.db
+prism.db-shm
+prism.db-wal
+*.db
+*.db-shm
+*.db-wal
+
+# Personal config & Telegram sessions (never commit!)
+config.json
+*.session
+*.session-journal
+
+# Python & local vendor caches
+__pycache__/
+*.py[cod]
+vendor/
+.venv/
+*.lnk

@@ -1,0 +1,13 @@
+#prism-quick-btn {
+  position: fixed;
+  z-index: 2147483647;
+  background: #ff3d7f;
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: 13px/1 -apple-system, "Segoe UI", "PingFang SC", sans-serif;
+  cursor: pointer;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+#prism-quick-btn:hover { background: #e3306c; }

@@ -1,0 +1,30 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "proxy": null,
+  "timeout": 18,
+  "cache_ttl": 300,
+  "auto_translate": true,
+  "sources": {
+    "tg_jisou": {
+      "enabled": true,
+      "api_id": "",
+      "api_hash": "",
+      "bots": ["kuai", "jisou"],
+      "proxy": "",
+      "bot_timeout": 12
+    },
+    "tg_web": {
+      "enabled": true,
+      "channels": []
+    },
+    "redgifs": {
+      "enabled": true,
+      "user_token": ""
+    },
+    "e621": {
+      "enabled": false,
+      "rating": "explicit"
+    }
+  }
+}

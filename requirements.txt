@@ -1,0 +1,7 @@
+# 可选增强依赖（不安装也能靠 Python 标准库运行基础网页版）
+# 安装后解锁：浏览器 TLS 指纹防拦截、纸飞机极搜 Bot 扫码联动、原生桌面小应用窗口
+curl_cffi>=0.7.0
+telethon>=1.36.0
+PySocks>=1.7.1
+qrcode>=7.4
+pywebview>=5.0

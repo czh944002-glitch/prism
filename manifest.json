@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Prism 搜片助手 2.0",
+  "version": "2.0.0",
+  "description": "把选中的文字或地址栏输入一键交给本地 Prism 2.0 全网聚合 + 纸飞机极搜台",
+  "permissions": ["contextMenus", "storage"],
+  "host_permissions": ["http://127.0.0.1:8765/*", "http://localhost:8765/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Prism 2.0 全网搜片" },
+  "omnibox": { "keyword": "prism" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

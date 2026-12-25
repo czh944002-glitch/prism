@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; width: 320px; background: #0b0c10; color: #eaecf5; font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", sans-serif; }
+  .box { padding: 14px; }
+  .brand { font-weight: 800; font-size: 16px; margin-bottom: 10px; background: linear-gradient(90deg, #ff3d7f, #6f5cff, #2aabee); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  input { width: 100%; box-sizing: border-box; background: #161923; border: 1px solid #252a3a; color: #eaecf5; border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none; }
+  input:focus { border-color: #ff3d7f; }
+  .cats { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .c { border: 1px solid #252a3a; background: #161923; color: #8d94ad; border-radius: 999px; padding: 2px 9px; font-size: 11px; cursor: pointer; }
+  .c.on { color: #fff; border-color: #ff3d7f; background: rgba(255,61,127,.18); }
+  .c[data-cat="telegram"].on { border-color: #2aabee; background: rgba(42,171,238,.22); }
+  .row { margin-top: 8px; }
+  .hint { color: #8d94ad; font-size: 11px; margin-top: 6px; line-height: 1.45; }
+  .st { margin-top: 9px; font-size: 12px; color: #8d94ad; }
+  .st.on { color: #43d17a; }
+  .st.off { color: #ff6b6b; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="brand">◈ PRISM 2.0 全网搜片</div>
+    <form id="f" autocomplete="off">
+      <input id="q" placeholder="输入关键词，回车全网搜索" spellcheck="false" autofocus>
+      <div class="cats" id="cats">
+        <button type="button" class="c on" data-cat="all">⚡ 全网</button>
+        <button type="button" class="c" data-cat="telegram">✈ 极搜</button>
+        <button type="button" class="c" data-cat="creator">🎭 福利姬</button>
+        <button type="button" class="c" data-cat="jav">🎌 JAV</button>
+        <button type="button" class="c" data-cat="anime3d">🎨 3D</button>
+      </div>
+      <div class="row"><input id="base" placeholder="http://127.0.0.1:8765" spellcheck="false"></div>
+      <div class="hint">地址栏输入 <code>prism 关键词</code> 全网搜，<code>prism tg 关键词</code> 直达纸飞机极搜</div>
+    </form>
+    <div id="st" class="st">检查服务中…</div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
