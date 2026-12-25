@@ -357,6 +357,15 @@ def _title_similarity(intent: dict, raw_title: str, raw_snippet: str) -> float:
     return min(1.0, best)
 
 
+# 仅包含经实机验证“无结果时不乱吐首页/推荐热门兜底”的可信站内搜索源；
+# xHamster / YouPorn / Tube8 / RedTube 等会返回热门兜底的站点严禁加入二档。
+_TRUSTED_SITE_SEARCH_SOURCES = frozenset({
+    "missav", "jable", "123av", "netflav", "javbangers", "javhd", "javgg",
+    "pornhub", "xvideos", "xnxx", "eporner", "porntrex", "tnaflix",
+    "noodlemag", "erome", "iwara", "rule34video",
+})
+
+
 @dataclass
 class Candidate:
     item: Item
@@ -368,6 +377,20 @@ class Candidate:
     resolution: int
     reason: str
     title_sim: float = 0.0
+    tier: int = 1
+
+
+def _allow_tier2(intent: dict, matchers: list, source: str) -> bool:
+    """仅普通词/标题搜索且来自可信站内搜索源时允许二档召回；番号与精确人名/创作者严格禁用二档。"""
+    if source not in _TRUSTED_SITE_SEARCH_SOURCES:
+        return False
+    if intent.get("type") not in ("general_zh", "title_zh", "general_en"):
+        return False
+    if intent.get("code") or intent.get("names") or intent.get("actresses"):
+        return False
+    if any(m.get("is_name") for m in matchers):
+        return False
+    return True
 
 
 def _format_match_reason(
@@ -383,7 +406,7 @@ def _format_match_reason(
         suffix = (" · " + " · ".join(extra)) if extra else ""
         return f"命中 番号 {code_hit}{suffix}"
     if not hits:
-        if title_sim >= 0.40:
+        if title_sim >= 0.35:
             return f"标题相似命中({int(round(title_sim * 100))}%)"
         return "兜底结果" if has_patterns else "站内推荐"
     langs = {lang for lang, _ in hits}
@@ -391,7 +414,7 @@ def _format_match_reason(
     joined = (" · ".join(labels[:5]) + f" 等{len(labels)}词") if len(labels) > 5 else " · ".join(labels)
     full = total_terms >= 2 and len(hits) >= total_terms
     if is_title:
-        if title_sim >= 0.40:
+        if title_sim >= 0.35:
             return f"标题匹配({int(round(title_sim * 100))}%): {joined}"
         if full:
             return f"全词标题匹配: {joined}"
@@ -467,9 +490,14 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
 
     title_sim = _title_similarity(intent, it.title, it.snippet or "") if intent.get("full_phrases") else 0.0
 
-    if intent["type"] != "empty" and not tf and title_sim < 0.40:
-        if strict or zone == "jav":
+    tier = 1
+    if intent["type"] != "empty" and not tf and title_sim < 0.35:
+        if _allow_tier2(intent, matchers, it.source):
+            tier = 2
+        elif strict or zone == "jav":
             return None
+        else:
+            tier = 0
 
     # 普通标题中的 "part 12"、"HD 1080" 等不能作为跨源番号。
     if not code:
@@ -481,15 +509,18 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
     key = "title:" + canonical if canonical else it.uid
     if code:
         key = "code:" + code
-    reason = _format_match_reason(
-        code_hit, hits, len(matchers), bool(matchers),
-        is_title=bool(intent.get("is_title")), title_sim=title_sim,
-    )
+    if tier == 2:
+        reason = "站内标签/相关匹配"
+    else:
+        reason = _format_match_reason(
+            code_hit, hits, len(matchers), bool(matchers),
+            is_title=bool(intent.get("is_title")), title_sim=title_sim,
+        )
     text_blob = f"{title} {labels} {snippet}"
     cjk_units = len(_CJK_KANA_RE.findall(text_blob)) // 2
     length = max(1, len(text_blob.split()) + cjk_units)
     return Candidate(it, key, tf, length, quality / (60 + rank), sub,
-                     max([it.height or 0, *resolutions]), reason, title_sim=title_sim)
+                     max([it.height or 0, *resolutions]), reason, title_sim=title_sim, tier=tier)
 
 
 def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: str,
@@ -498,11 +529,11 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     rows = [row for n in names for row in per_source.get(n, [])]
     if not rows:
         return [], 0
-    # 专区强相关：专区检索存在有效命中（词项或标题相似度达标）时，彻底过滤 0 命中噪音结果
+    # 专区过滤：存在一档或二档有效召回时，彻底过滤 0 档噪音
     if zone != "all" and intent.get("type") != "empty":
-        matched_rows = [r for r in rows if r.terms or r.title_sim >= 0.40]
-        if matched_rows:
-            rows = matched_rows
+        valid_rows = [r for r in rows if r.tier in (1, 2)]
+        if valid_rows:
+            rows = valid_rows
     groups = {}
     df = Counter()
     for row in rows:
@@ -513,19 +544,27 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     term_count = max(1, len(intent["terms"]))
     is_title = bool(intent.get("is_title"))
     effective_denom = min(term_count, 4) if (is_title and term_count >= 4) else term_count
+    is_empty_query = intent.get("type") == "empty"
 
     def relevance(r):
-        if not r.terms:
-            if r.title_sim >= 0.40:
-                return 52.0 * r.title_sim + 18.0
+        if is_empty_query:
             return 0.0
-        # BM25 长度归一化，覆盖率主导，避免高频单词压过多词命中。
-        k = 1.2 * (.25 + .75 * r.length / avg)
-        bm25 = sum(idf[t] * f * 2.2 / (f + k) for t, f in r.terms.items())
-        base = 68.0 * min(1.0, len(r.terms) / effective_denom) + 20.0 * bm25 / (1 + bm25)
-        if r.title_sim >= 0.25:
-            base += 22.0 * r.title_sim
-        return base
+        if r.tier == 1:
+            if not r.terms:
+                if r.title_sim >= 0.35:
+                    return 45.0 + 38.0 * r.title_sim
+                return 45.0
+            # BM25 长度归一化，覆盖率主导；一档固定落在 [45, 100] 区间
+            k = 1.2 * (.25 + .75 * r.length / avg)
+            bm25 = sum(idf[t] * f * 2.2 / (f + k) for t, f in r.terms.items())
+            cov = min(1.0, len(r.terms) / effective_denom)
+            base = 45.0 + 35.0 * cov + 12.0 * bm25 / (1.0 + bm25)
+            if r.title_sim >= 0.25:
+                base += 18.0 * r.title_sim
+            return base
+        if r.tier == 2:
+            return 18.0 + (3.0 if r.sub_zh else 0.0) + 10.0 * r.title_sim
+        return 0.0
 
     def link(r):
         it = r.item
@@ -536,7 +575,7 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     merged = []
     for copies in groups.values():
         copies.sort(
-            key=lambda r: (bool(r.terms) or r.title_sim >= 0.40, r.sub_zh, r.resolution, relevance(r), r.rrf),
+            key=lambda r: (r.tier == 1, r.tier == 2, r.sub_zh, r.resolution, relevance(r), r.rrf),
             reverse=True,
         )
         best = copies[0]
@@ -546,14 +585,24 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
         for r in copies:
             votes[r.item.source] = max(votes.get(r.item.source, 0), r.rrf)
         rrf = sum(votes.values())
-        has_hit = bool(best.terms) or best.title_sim >= 0.40
-        score = min(100, relevance(best) + 12 * min(1, 45 * rrf)) if has_hit else 0
+        if is_empty_query:
+            score = 0.0
+            tier_rank = 1
+        elif best.tier == 1:
+            score = min(100.0, relevance(best) + 10.0 * min(1.0, 45.0 * rrf))
+            tier_rank = 2
+        elif best.tier == 2:
+            score = min(38.0, relevance(best) + 14.0 * min(1.0, 50.0 * rrf))
+            tier_rank = 1
+        else:
+            score = 0.0
+            tier_rank = 0
         card = item.to_dict()
         card.update(link(best), score=round(score, 2), match_reason=best.reason,
                     alternatives=[link(r) for r in copies[1:]])
         order = {"latest": item.created or 0, "duration": item.duration or 0}
         primary = _rank(item) if sort == "hot" else order.get(sort, score)
-        merged.append(((primary, score, rrf), card))
+        merged.append(((tier_rank, primary, score, rrf), card))
     merged.sort(key=lambda pair: pair[0], reverse=True)
     return [card for _, card in merged], len(rows) - len(merged)
 
@@ -739,12 +788,18 @@ def search_events(qs: dict, stream: bool = True):
         src_extra = {**extra, "alt_queries": alt_queries}
         raw = local.get(name, []) if offline else ad.search(term, page, adapter_sort, src_extra) or []
         rows, seen = [], set()
+        tier2_cap = 24 if zone == "jav" else 18
+        tier2_count = 0
         for rank, it in enumerate(raw, 1):
             if not it or it.uid in seen:
                 continue
             seen.add(it.uid)
             candidate = _candidate(it, rank, ad.quality, intent, matchers, strict, zone=zone)
             if candidate:
+                if candidate.tier == 2:
+                    if tier2_count >= tier2_cap:
+                        continue
+                    tier2_count += 1
                 rows.append(candidate)
         return rows, len(raw), int((time.monotonic() - t0) * 1000)
 

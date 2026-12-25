@@ -894,7 +894,7 @@ for _k, _ja_list in ACTRESS_JA_DICT.items():
 
 _ALL_DICT_KEYS = set(_ZH_EN_LC) | set(_ZH_JA_LC) | set(_ACTRESS_LC)
 
-ORIGINAL_SOURCES = {"tg_jisou", "tg_web", "web_search", "missav", "netflav", "javhd", "javgg"}
+ORIGINAL_SOURCES = {"tg_jisou", "tg_web", "web_search", "missav", "jable", "123av", "netflav", "javhd", "javgg"}
 _EN_WORDS = {word for phrase in ZH_EN_DICT.values() for word in phrase.split()}
 _EN_WORDS.update({"cosplay", "porn", "video", "asian", "jav", "anime", "solo", "homemade", "hd"})
 _DICT_PATTERN = re.compile(
@@ -1056,6 +1056,13 @@ def _term_priority(meta: dict) -> int:
     return 50
 
 
+def _clean_gtx_en(text: str) -> str:
+    """清理 GTX 英译结果的冠词与尾标点，便于站内检索与精准词项打分。"""
+    s = re.sub(r"\s+", " ", (text or "").strip()).strip(" .,!?;:\"'`()[]{}")
+    s = re.sub(r"^(?:the|a|an)\s+", "", s, flags=re.I).strip()
+    return s
+
+
 class AutoTranslator:
     """线程安全、带内存缓存的跨语言智能搜片翻译器。"""
 
@@ -1064,7 +1071,7 @@ class AutoTranslator:
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
         self._lock = threading.Lock()
         self._ttl = 3600.0
-        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="prism-gtx")
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="prism-gtx")
 
     def _gtx(self, text: str, tl: str) -> str:
         text = (text or "").strip()
@@ -1099,6 +1106,48 @@ class AutoTranslator:
     def translate_text(self, text: str, tl: str = "zh-CN") -> str:
         """通用文本翻译（供卡片标题一键翻中文等使用）。"""
         return self._gtx(text, tl)
+
+    def _translate_pairs(self, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """并发执行多目标语言 GTX 翻译（如同时 zh→ja 与 zh→en），复用内存缓存。"""
+        unique: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for text, tl in pairs:
+            t = str(text or "").strip()[:240]
+            if not t:
+                continue
+            key = (t, tl)
+            if key not in seen:
+                seen.add(key)
+                unique.append(key)
+        if not unique:
+            return {}
+        out: dict[tuple[str, str], str] = {}
+        missing: list[tuple[str, str]] = []
+        now = time.time()
+        with self._lock:
+            for key in unique:
+                hit = self._cache.get(key)
+                if hit and now - hit[0] < self._ttl:
+                    out[key] = hit[1]
+                else:
+                    missing.append(key)
+        if len(missing) == 1:
+            k = missing[0]
+            out[k] = self._gtx(k[0], k[1])
+        elif missing:
+            futs = {self._pool.submit(self._gtx, t, tl): (t, tl) for t, tl in missing}
+            try:
+                for fut in concurrent.futures.as_completed(futs, timeout=10):
+                    key = futs[fut]
+                    try:
+                        out[key] = fut.result()
+                    except Exception:
+                        out[key] = key[0]
+            except concurrent.futures.TimeoutError:
+                for fut, key in futs.items():
+                    if key not in out:
+                        out[key] = fut.result() if fut.done() and not fut.exception() else key[0]
+        return out
 
     def translate_batch(self, texts: list[str], tl: str = "zh-CN") -> list[str]:
         """批量轻量文本翻译（复用内存缓存，有界并发，保持输入顺序）。"""
@@ -1178,23 +1227,34 @@ class AutoTranslator:
         translate = enabled and has_cjk and not code
         zh_tw = to_traditional(orig) if has_cjk else orig
 
-        # 并行预取需要按需日译的残片与完整标题（避免串行 GTX 拖慢响应）
+        # 并行预取按需日译（need_ja）与非创作者中文实词英译（不增加额外串行延迟）
         gtx_ja_map: dict[str, str] = {}
+        gtx_en_map: dict[str, str] = {}
         full_ja = ""
-        if translate and need_ja:
+        if translate:
             to_ja: list[str] = []
+            to_en: list[str] = []
             for word, tag in tokens:
                 if tag in ("phrase", "unknown") and CJK_RE.search(word) and not word.startswith("@"):
-                    if word not in unknown_names and len(to_ja) < 3:
-                        to_ja.append(word)
-            want_full_ja = (is_title_query or cjk_total >= 5) and len(orig) <= 80
-            if want_full_ja:
+                    if word not in unknown_names:
+                        if need_ja and word not in to_ja and len(to_ja) < 3:
+                            to_ja.append(word)
+                        if word not in to_en and len(to_en) < 4:
+                            to_en.append(word)
+            want_full_ja = bool(need_ja and (is_title_query or cjk_total >= 5) and len(orig) <= 80)
+            if want_full_ja and orig not in to_ja:
                 to_ja.append(orig)
-            if to_ja:
-                ja_outs = self.translate_batch(to_ja, tl="ja")
-                for src, dst in zip(to_ja, ja_outs):
+            pairs: list[tuple[str, str]] = [(w, "ja") for w in to_ja] + [(w, "en") for w in to_en]
+            if pairs:
+                pair_outs = self._translate_pairs(pairs)
+                for src in to_ja:
+                    dst = pair_outs.get((src, "ja"), "")
                     if dst and dst != src:
                         gtx_ja_map[src] = dst
+                for src in to_en:
+                    dst = _clean_gtx_en(pair_outs.get((src, "en"), ""))
+                    if dst and dst.casefold() != src.casefold() and dst.isascii():
+                        gtx_en_map[src] = dst
                 if want_full_ja:
                     full_ja = gtx_ja_map.get(orig, "")
 
@@ -1244,7 +1304,12 @@ class AutoTranslator:
             else:
                 # 严格保护未知短创作者名（如“柚子猫”“玩偶姐姐”），绝对不通过 GTX 直译为英文！
                 en_primary = word
-                if translate and need_ja and CJK_RE.search(word) and not word.startswith("@"):
+                if translate and CJK_RE.search(word) and not word.startswith("@") and word not in unknown_names:
+                    gtx_en = gtx_en_map.get(word, "")
+                    if gtx_en:
+                        en_primary = gtx_en
+                        en_list = [gtx_en]
+                if translate and need_ja and CJK_RE.search(word) and not word.startswith("@") and word not in unknown_names:
                     gtx_ja = gtx_ja_map.get(word, "")
                     if gtx_ja and gtx_ja != word:
                         ja_list = [gtx_ja]
@@ -1285,6 +1350,7 @@ class AutoTranslator:
         )
         core_ja_tokens = _dedup_list([m.get("ja_primary") or "" for m in ranked_metas if m.get("ja_primary")])
         core_zh_tokens = _dedup_list([m.get("orig") or "" for m in ranked_metas if m.get("orig")])
+        core_tw_tokens = _dedup_list([to_traditional(t) for t in core_zh_tokens if t])
         core_en_tokens = _dedup_list([
             m.get("en_primary") or "" for m in ranked_metas
             if m.get("en_primary") and m.get("en_primary").isascii()
@@ -1329,6 +1395,7 @@ class AutoTranslator:
             "term_groups": term_groups,
             "core_ja": core_ja_tokens[:3],
             "core_zh": core_zh_tokens[:3],
+            "core_tw": core_tw_tokens[:3],
             "core_en": core_en_tokens[:3],
             "intent": intent,
         }
@@ -1352,6 +1419,7 @@ class AutoTranslator:
         is_title = bool(intent.get("is_title"))
         core_ja = trans.get("core_ja") or (ja.split() if ja else [])
         core_zh = trans.get("core_zh") or []
+        core_tw = trans.get("core_tw") or ([to_traditional(t) for t in core_zh] if core_zh else [])
         core_en = trans.get("core_en") or []
 
         ja_pair = " ".join(core_ja[:2]).strip()
@@ -1359,8 +1427,12 @@ class AutoTranslator:
         ja_second = core_ja[1].strip() if len(core_ja) >= 2 else ""
         zh_pair = " ".join(core_zh[:2]).strip()
         zh_single = core_zh[0].strip() if core_zh else ""
-        en_pair = " ".join(core_en[:2]).strip() or (en if en.isascii() else "")
+        tw_pair = " ".join(core_tw[:2]).strip()
+        tw_single = core_tw[0].strip() if core_tw else ""
+        en_clean = en if (en and en.isascii()) else ""
+        en_pair = " ".join(core_en[:2]).strip() or en_clean
         en_single = core_en[0].strip() if core_en else ""
+        en_second = core_en[1].strip() if len(core_en) >= 2 else ""
         short_orig = orig if len(orig) <= 10 else ""
         short_tw = zh_tw if len(zh_tw) <= 10 else ""
 
@@ -1372,28 +1444,50 @@ class AutoTranslator:
         if has_cjk:
             if source_name == "missav":
                 if is_title or len(core_ja) >= 2:
-                    return _dedup_list([ja_pair, ja_single, zh_pair, ja_second, zh_single, short_orig, short_tw])
-                return _dedup_list([ja, zh_tw, orig])
+                    return _dedup_list([ja_pair, ja_single, zh_pair, tw_pair, ja_second, zh_single, en_pair, short_orig, short_tw])
+                return _dedup_list([ja, zh_tw, orig, en_clean])
+            if source_name == "jable":
+                # Jable 以繁体中文与日文标题为主，简体往往 0 结果
+                if intent.get("actresses"):
+                    return _dedup_list([zh_tw, ja_pair or ja, orig, en_pair or en_clean])
+                if is_title or len(core_ja) >= 2:
+                    return _dedup_list([tw_pair, ja_pair, tw_single, ja_single, ja_second, zh_pair, short_tw, short_orig])
+                return _dedup_list([zh_tw, ja, orig, en_clean])
+            if source_name == "123av":
+                if intent.get("actresses"):
+                    return _dedup_list([ja_pair or ja, zh_tw, orig, en_pair or en_clean])
+                if is_title or len(core_ja) >= 2:
+                    return _dedup_list([ja_pair, zh_pair, ja_single, zh_single, en_pair, ja_second, short_orig, short_tw])
+                return _dedup_list([ja, orig, zh_tw, en_clean])
+            if source_name == "javbangers":
+                # JavBangers 仅对英文/罗马音/番号有效，中文会返回 0 条
+                if intent.get("actresses"):
+                    return _dedup_list([en_pair or en_clean, ja_pair or ja])
+                if is_title or len(core_en) >= 2:
+                    cands = _dedup_list([en_pair, en_single, en_second, en_clean])
+                    return cands if cands else _dedup_list([ja_pair, ja_single, short_orig])
+                cands = _dedup_list([en_clean, en_pair, en_single])
+                return cands if cands else _dedup_list([ja, orig])
             if source_name == "netflav":
                 # Netflav 支持 2 词日文/中文与单核心词，但长整句容易 0 结果
                 if is_title or len(core_ja) >= 2:
-                    return _dedup_list([ja_pair, ja_single, zh_pair, zh_single, short_tw, short_orig])
+                    return _dedup_list([ja_pair, tw_pair, ja_single, tw_single, zh_pair, zh_single, en_pair, short_tw, short_orig])
                 cands = [ja] if ja else []
                 ja_tokens = ja.split() if ja else []
                 if len(ja_tokens) >= 2:
                     cands.append(ja_tokens[-1])
-                cands.extend([zh_tw, orig])
+                cands.extend([zh_tw, orig, en_clean])
                 return _dedup_list(cands)
             if source_name == "javgg":
                 if is_title or len(core_ja) >= 2:
-                    return _dedup_list([ja_pair, en_pair, ja_single, en_single, zh_pair, short_orig])
-                return _dedup_list([ja, en, zh_tw, orig])
+                    return _dedup_list([ja_pair, en_pair, ja_single, en_single, tw_pair, zh_pair, short_orig])
+                return _dedup_list([ja, en_clean or en, zh_tw, orig])
             if source_name == "javhd":
                 if intent.get("actresses"):
                     return _dedup_list([en_pair or en, ja_pair or ja, ja_single, short_orig or orig])
                 if is_title or len(core_ja) >= 2:
-                    return _dedup_list([ja_pair, en_pair, ja_single, en_single, short_orig])
-                return _dedup_list([ja, en, orig])
+                    return _dedup_list([ja_pair, en_pair, ja_single, en_single, en_second, short_orig])
+                return _dedup_list([ja, en_clean or en, zh_tw, orig])
             if source_name == "iwara":
                 if zone == "anime3d":
                     return _dedup_list([ja_pair or ja, en_pair or en, ja_single, short_orig or orig])
