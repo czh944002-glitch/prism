@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-r"""Prism 2.0 智能自动翻译模块（搜片专属词典 + Google Translate GTX 缓存）。
-
-把中文搜片词（如「黑丝 女仆」「福利姬」「猫耳 丝袜」）自动翻译为：
-- 英文（发给 Pornhub / XVideos / EroMe / Coomer / Kemono / Rule34Video / Iwara 等）
-- 日文（发给部分日韩源）
-同时对番号（如 STARS-799、FC2-PPV-12345）和纯英文人名/ID（如 Ankilios）保持原样不乱翻。
-"""
+"""搜索意图与词典扩展。只有手动翻译卡片时才调用 GTX。"""
 from __future__ import annotations
 
 import json
@@ -17,14 +11,21 @@ sys.dont_write_bytecode = True
 
 import threading
 import time
-import urllib.parse
+import unicodedata
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 KANA_RE = re.compile(r"[\u3040-\u30ff]")
 JAV_CODE_RE = re.compile(
-    r"^(?:[A-Za-z]{2,6}[-_\s]?\d{2,6}|FC2[-_\s]?PPV[-_\s]?\d{5,8}|[0-9]{6}[-_][0-9]{2,3})$",
-    re.IGNORECASE,
+    r"(?<![a-z0-9])(?!(?:part|vol|ep|scene|hd|uhd|full|top|video|vr|mp)[-_ ]?\d)"
+    r"(?:FC2[-_\s]?PPV[-_\s]?\d{5,8}|[a-z]{2,6}[-_\s]?\d{2,6}|"
+    r"\d{6}[-_]\d{2,3})(?![a-z0-9])",
+    re.I | re.ASCII,
 )
+
+
+def normalize_code(code: str) -> str:
+    return re.sub(r"[-_\s]", "", code).upper()
+
 
 # 搜片高频词精准词典（通用翻译容易翻偏或过滤的词优先精确替换）
 ZH_EN_DICT: dict[str, str] = {
@@ -142,87 +143,30 @@ ZH_EN_DICT: dict[str, str] = {
     "时崎狂三": "kurumi tokisaki",
 }
 
-ZH_JA_DICT: dict[str, str] = {
-    "福利姬": "コスプレ",
-    "黑丝": "黒スト",
-    "白丝": "白スト",
-    "丝袜": "ストッキング",
-    "女仆": "メイド",
-    "猫耳": "猫耳",
-    "兔女郎": "バニーガール",
-    "制服": "制服",
-    "旗袍": "チャイナドレス",
-    "和服": "着物",
-    "泳装": "水着",
-    "死库水": "スク水",
-    "护士": "ナース",
-    "人妻": "人妻",
-    "熟女": "熟女",
-    "巨乳": "巨乳",
-    "无码": "無修正",
-    "無碼": "無修正",
-    "中出": "中出し",
-    "内射": "中出し",
-    "口交": "フェラ",
-    "足交": "足コキ",
-    "乳交": "パイズリ",
-    "潮吹": "潮吹き",
-    "喷水": "潮吹き",
-    "原神": "原神",
-    "碧蓝档案": "ブルーアーカイブ",
-    "绝区零": "ゼンレスゾーンゼロ",
-    "崩坏": "崩壊",
-    "蒂法": "ティファ",
-}
-
-# 按源决定最适合的查询语言
-SOURCE_LANG: dict[str, str] = {
-    # 纸飞机与全网网页保留原词（中文搜极搜/快搜最准）
-    "tg_jisou": "orig",
-    "tg_web": "orig",
-    "web_search": "orig",
-    # 日韩 JAV：MissAV / Netflav 支持中文，JAVHD / JavGG 偏英文/日文
-    "missav": "orig",
-    "netflav": "orig",
-    "javhd": "en",
-    "javgg": "en",
-    # 欧美、创作者、3D 站：英文命中率最高
-    "pornhub": "en",
-    "xvideos": "en",
-    "xnxx": "en",
-    "xhamster": "en",
-    "youporn": "en",
-    "tube8": "en",
-    "tnaflix": "en",
-    "porntrex": "en",
-    "eporner": "en",
-    "porn300": "en",
-    "redtube": "en",
-    "noodlemag": "en",
-    "erome": "en",
-    "coomer": "en",
-    "kemono": "en",
-    "redgifs": "en",
-    "iwara": "en",
-    "rule34video": "en",
-    "e621": "e621",
-    "web_video": "en",
-}
-
-_DICT_KEYS_EN = sorted(ZH_EN_DICT.keys(), key=len, reverse=True)
-_DICT_KEYS_JA = sorted(ZH_JA_DICT.keys(), key=len, reverse=True)
-
-
-def has_cjk(text: str) -> bool:
-    return bool(CJK_RE.search(text or ""))
-
-
-def has_kana(text: str) -> bool:
-    return bool(KANA_RE.search(text or ""))
+ORIGINAL_SOURCES = {"tg_jisou", "tg_web", "web_search", "missav", "netflav", "javhd", "javgg"}
+_EN_WORDS = {word for phrase in ZH_EN_DICT.values() for word in phrase.split()}
+_EN_WORDS.update({"cosplay", "porn", "video", "asian", "jav", "anime", "solo", "homemade", "hd"})
+_DICT_PATTERN = re.compile("|".join(
+    (r"(?<![a-z0-9_])" + re.escape(k) + r"(?![a-z0-9_])") if k.isascii() else re.escape(k)
+    for k in sorted(ZH_EN_DICT, key=len, reverse=True)
+), re.I | re.ASCII)
 
 
 def is_jav_code(text: str) -> bool:
-    return bool(JAV_CODE_RE.match((text or "").strip()))
+    return bool(JAV_CODE_RE.search(text or ""))
+
+
+def _terms(text: str):
+    """按词典拆分完整复合词。只命中部分的名字原样保留。"""
+    for word in re.split(r"[\s,，、/+]+", text):
+        if not word:
+            continue
+        matches = list(_DICT_PATTERN.finditer(word))
+        if sum(len(m[0]) for m in matches) == len(word):
+            for m in matches:
+                yield m[0], ZH_EN_DICT[m[0].lower()]
+        else:
+            yield word, None
 
 
 class AutoTranslator:
@@ -266,74 +210,52 @@ class AutoTranslator:
         """通用文本翻译（供卡片标题一键翻中文等使用）。"""
         return self._gtx(text, tl)
 
-    def _dict_assist(self, q: str, mapping: dict[str, str], keys: list[str], tl: str) -> str:
-        """先用搜片词典精准替换已知中文热词，剩余未命中的中文片段再交给 GTX 翻译。"""
-        tokens = re.split(r"[\s,，、/+]+", q.strip())
-        out_parts: list[str] = []
-        for tok in tokens:
-            if not tok:
-                continue
-            if tok in mapping:
-                out_parts.append(mapping[tok])
-                continue
-            # 尝试长词贪心切分，例如 "猫耳女仆" -> "catgirl maid"
-            rem = tok
-            pieces: list[str] = []
-            matched_any = False
-            while rem:
-                found = False
-                for k in keys:
-                    if rem.startswith(k):
-                        pieces.append(mapping[k])
-                        rem = rem[len(k):]
-                        found = True
-                        matched_any = True
-                        break
-                if not found:
-                    # 收集连续未命中片段
-                    buf = rem[0]
-                    rem = rem[1:]
-                    while rem and not any(rem.startswith(k) for k in keys):
-                        buf += rem[0]
-                        rem = rem[1:]
-                    if has_cjk(buf) or has_kana(buf):
-                        pieces.append(self._gtx(buf, tl))
-                    else:
-                        pieces.append(buf)
-            if matched_any:
-                out_parts.append(" ".join(p for p in pieces if p))
-            elif has_cjk(tok) or has_kana(tok):
-                out_parts.append(self._gtx(tok, tl))
-            else:
-                out_parts.append(tok)
-        res = re.sub(r"\s+", " ", " ".join(out_parts)).strip()
-        return res or q
-
     def expand_query(self, q: str, enabled: bool = True) -> dict:
-        """返回 {orig, en, ja, used}。非中文/番号/关闭翻译时直接透传原词。"""
         orig = (q or "").strip()
-        if not orig or not enabled or is_jav_code(orig):
-            return {"orig": orig, "en": orig, "ja": orig, "used": False}
+        text = unicodedata.normalize("NFKC", orig)
+        match = JAV_CODE_RE.search(text)
+        code = match[0].upper() if match else ""
+        extra = (text[:match.start()] + " " + text[match.end():]).strip() if match else text
+        pairs = list(_terms(extra))
+        names = [w for w, en in pairs if not en and (CJK_RE.search(w) or KANA_RE.search(w))]
+        if not text:
+            kind = "empty"
+        elif code:
+            kind = "jav_code"
+        elif names or "@" in text:
+            kind = "creator_zh"
+        elif CJK_RE.search(text):
+            kind = "general_zh"
+        elif re.fullmatch(r"[a-zA-Z][\w.-]*", text) and text.casefold() not in _EN_WORDS:
+            kind = "creator_en"
+        else:
+            kind = "general_en"
 
-        # 仅当包含中文或日文假名时才自动翻英文（纯英文/ID如 Ankilios / cosplay 不乱翻）
-        if has_cjk(orig) or has_kana(orig):
-            en = self._dict_assist(orig, ZH_EN_DICT, _DICT_KEYS_EN, "en")
-            ja = self._dict_assist(orig, ZH_JA_DICT, _DICT_KEYS_JA, "ja") if has_cjk(orig) else orig
-            used = (en.lower() != orig.lower()) or (ja.lower() != orig.lower())
-            return {"orig": orig, "en": en, "ja": ja, "used": used}
-
-        return {"orig": orig, "en": orig, "ja": orig, "used": False}
+        # 一个概念只计一次，译词是同义候选，避免 black 单独命中黑丝。
+        translate = enabled and bool(CJK_RE.search(text))
+        groups = [[code]] if code else []
+        for word, en in pairs:
+            group = [word]
+            if translate and en:
+                group.append(en)
+            if group not in groups:
+                groups.append(group)
+        en_query = " ".join(g[-1] for g in groups) if translate and not code else orig
+        intent = {"type": kind, "code": code, "extra": extra if code else "",
+                  "terms": groups, "names": names}
+        return {"orig": orig, "en": en_query or orig, "used": bool(en_query and en_query != orig),
+                "intent": intent}
 
     def query_for_source(self, source_name: str, trans: dict) -> str:
-        mode = SOURCE_LANG.get(source_name, "en")
-        if mode == "orig":
+        intent = trans["intent"]
+        if intent["code"]:
+            return intent["code"]
+        # 通用网页引擎会主动改写生僻英文 ID，要求逐字检索。
+        if source_name == "web_search" and (intent["type"] == "creator_en" or trans["orig"].startswith("@")):
+            return f'"{trans["orig"]}"'
+        if source_name in ORIGINAL_SOURCES:
             return trans["orig"]
-        if mode == "ja":
-            return trans["ja"]
-        if mode == "e621":
-            en = (trans["en"] or trans["orig"]).strip()
-            # e621 用空格分隔多标签，最多保留前 2 个核心词避免空结果
-            parts = [re.sub(r"[^A-Za-z0-9_:-]", "", p) for p in en.split() if p]
-            parts = [p for p in parts if p]
-            return " ".join(parts[:2]) if parts else en
-        return trans["en"] or trans["orig"]
+        en = trans["en"]
+        if source_name == "e621" and en.isascii():
+            return " ".join(en.split()[:2])
+        return en

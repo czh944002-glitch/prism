@@ -9,7 +9,6 @@ r"""Prism Telegram 极搜 / 快搜 MTProto 客户端模块。
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import sys
 
@@ -21,6 +20,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from adapters import default_proxy, stable_id
+
 ROOT = Path(__file__).resolve().parent
 for _vp in (ROOT.parent / "prism-vendor", ROOT / "vendor"):
     if _vp.is_dir() and str(_vp) not in sys.path:
@@ -31,7 +32,7 @@ SESSION_PATH = ROOT / "tg_prism"
 try:
     import socks
     from telethon import TelegramClient
-    from telethon.errors import SessionPasswordNeededError
+    from telethon.errors import FloodWaitError, SessionPasswordNeededError
     from telethon.tl.types import (
         MessageEntityTextUrl,
         MessageEntityUrl,
@@ -42,6 +43,7 @@ except Exception:
     socks = None
     TelegramClient = None
     SessionPasswordNeededError = Exception
+    FloodWaitError = ()
 
 try:
     import qrcode
@@ -75,14 +77,7 @@ NEXT_PAGE_HINTS = ("下一页", "下页", "next", "➡", "👉", "》", "»")
 
 
 def _parse_proxy(proxy_url: str | None):
-    raw = (proxy_url or "").strip()
-    if not raw:
-        raw = (
-            os.environ.get("ALL_PROXY")
-            or os.environ.get("HTTPS_PROXY")
-            or os.environ.get("HTTP_PROXY")
-            or ""
-        ).strip()
+    raw = (proxy_url or "").strip() or default_proxy()
     if not raw or not HAS_TELETHON:
         return None
     if "://" not in raw:
@@ -279,7 +274,7 @@ def parse_bot_message(msg: Any, bot_name: str, query: str) -> tuple[list[dict], 
             tags.append("18+")
 
         entries.append({
-            "id": f"{bot_name}:{abs(hash(norm_url)) % 10**10}",
+            "id": f"{bot_name}:{stable_id(norm_url)}",
             "title": title or anchor or norm_url,
             "url": url,
             "tg_url": deep,
@@ -304,12 +299,14 @@ class TelegramJiSouManager:
         self._thread = threading.Thread(target=self._run_loop, name="prism-tg-loop", daemon=True)
         self._thread.start()
 
+        self._client_lock = asyncio.Lock()
+        self._retry_at = 0.0
         self._client: Any = None
         self._connected_key: tuple | None = None
         self._qr_login: Any = None
         self._qr_state: dict[str, Any] = {"status": "idle"}
         self._phone_state: dict[str, Any] = {}
-        self._search_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._search_sessions: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self._bot_locks: dict[str, asyncio.Lock] = {}
         self._last_hot: list[str] = []
         self._me_cache: dict[str, Any] | None = None
@@ -320,7 +317,22 @@ class TelegramJiSouManager:
 
     def _run(self, coro, timeout: float = 30.0):
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except TimeoutError:
+            fut.cancel()
+            raise
+        except FloodWaitError as exc:
+            raise self._backoff(exc) from exc
+
+    def _backoff(self, exc) -> RuntimeError:
+        self._retry_at = max(self._retry_at, time.monotonic() + max(1, exc.seconds))
+        return RuntimeError(f"Telegram 限流，请在 {exc.seconds} 秒后重试")
+
+    def _check_backoff(self):
+        remaining = self._retry_at - time.monotonic()
+        if remaining > 0:
+            raise RuntimeError(f"Telegram 限流，请在 {int(remaining) + 1} 秒后重试")
 
     def _tg_cfg(self) -> dict:
         cfg = self._get_cfg() or {}
@@ -334,6 +346,11 @@ class TelegramJiSouManager:
         }
 
     async def _ensure_client(self) -> Any:
+        async with self._client_lock:
+            self._check_backoff()
+            return await self._connect()
+
+    async def _connect(self) -> Any:
         if not HAS_TELETHON:
             raise RuntimeError(r"未安装 Telethon（请确认 D:\NEW\prism-vendor 存在）")
         tcfg = self._tg_cfg()
@@ -356,6 +373,7 @@ class TelegramJiSouManager:
                 proxy=proxy,
                 connection_retries=2,
                 request_retries=2,
+                flood_sleep_threshold=0,
                 timeout=15,
             )
             self._connected_key = key
@@ -363,7 +381,7 @@ class TelegramJiSouManager:
             await self._client.connect()
         return self._client
 
-    def status(self) -> dict:
+    def status(self, cached_only: bool = False) -> dict:
         tcfg = self._tg_cfg()
         base = {
             "has_telethon": HAS_TELETHON,
@@ -380,6 +398,9 @@ class TelegramJiSouManager:
         }
         if not HAS_TELETHON or not base["configured"]:
             return base
+        if cached_only:
+            user = self._me_cache
+            return {**base, "authorized": bool(user), "user": user}
         try:
             info = self._run(self._check_auth(), timeout=10.0)
             base.update(info)
@@ -409,7 +430,7 @@ class TelegramJiSouManager:
         if "api_id" in data:
             val = str(data["api_id"]).strip()
             tg["api_id"] = int(val) if val.isdigit() else ""
-        if "api_hash" in data and str(data["api_hash"]).strip():
+        if str(data.get("api_hash") or "").strip() not in ("", "********"):
             tg["api_hash"] = str(data["api_hash"]).strip()
         if "bots" in data:
             raw = data["bots"]
@@ -454,6 +475,8 @@ class TelegramJiSouManager:
             self._qr_state = {"status": "authorized", **info}
         except SessionPasswordNeededError:
             self._qr_state = {"status": "need_2fa", "message": "账号开启了两步验证，请输入云密码"}
+        except FloodWaitError as exc:
+            self._qr_state = {"status": "error", "message": str(self._backoff(exc))}
         except asyncio.TimeoutError:
             if self._qr_state.get("status") == "pending":
                 self._qr_state = {"status": "expired", "message": "二维码已过期，请点击刷新"}
@@ -510,6 +533,10 @@ class TelegramJiSouManager:
         return self._run(self._logout(), timeout=15.0)
 
     async def _logout(self) -> dict:
+        async with self._client_lock:
+            return await self._disconnect()
+
+    async def _disconnect(self) -> dict:
         if self._client is not None:
             try:
                 if await self._client.is_user_authorized():
@@ -531,17 +558,28 @@ class TelegramJiSouManager:
                     p.unlink()
                 except Exception:
                     pass
-        return self.status()
+        return self.status(cached_only=True)
 
     # ---------------- 极搜 / 快搜核心搜索 ---------------- #
-    def search(self, query: str, page: int = 1, tg_filter: str = "", sort: str = "mixed") -> tuple[list[dict], list[str]]:
+    def search(self, query: str, page: int = 1, tg_filter: str = "", sort: str = "mixed", pages: int = 1) -> tuple[list[dict], list[str]]:
         tcfg = self._tg_cfg()
         if not HAS_TELETHON or not tcfg["api_id"] or not tcfg["api_hash"]:
             return [], []
         return self._run(
-            self._search_all(query.strip(), page, tg_filter.strip().lower(), sort),
-            timeout=max(18.0, tcfg["timeout"] + 8.0),
+            self._search_pages(query.strip(), page, tg_filter.strip().lower(), sort, pages),
+            timeout=min(29.0, max(18.0, tcfg["timeout"] + 8.0 + 6 * (pages - 1))),
         )
+
+    async def _search_pages(self, query, page, tg_filter, sort, pages):
+        rows, errors = {}, []
+        for offset in range(max(1, min(5, pages))):
+            batch, errs = await self._search_all(query, page + offset, tg_filter, sort)
+            errors.extend(errs)
+            before = len(rows)
+            rows.update((item["url"], item) for item in batch)
+            if errs or len(rows) == before:
+                break
+        return list(rows.values()), errors
 
     async def _search_all(self, query: str, page: int, tg_filter: str, sort: str) -> tuple[list[dict], list[str]]:
         client = await self._ensure_client()
@@ -562,6 +600,9 @@ class TelegramJiSouManager:
         errs: list[str] = []
         seen: set[str] = set()
         for bot, res in zip(bots[:3], results):
+            if isinstance(res, FloodWaitError):
+                errs.append(str(self._backoff(res)))
+                continue
             if isinstance(res, Exception):
                 errs.append(f"@{bot}: {type(res).__name__}: {str(res)[:100]}")
                 continue
@@ -579,6 +620,7 @@ class TelegramJiSouManager:
     async def _fetch_hot_from_bot(self, client, bot: str, timeout: float) -> list[str]:
         lock = self._bot_locks.setdefault(bot, asyncio.Lock())
         async with lock:
+            self._check_backoff()
             try:
                 entity = await client.get_entity(bot)
                 msgs = await client.get_messages(entity, limit=3)
@@ -594,6 +636,8 @@ class TelegramJiSouManager:
                                     tags.append(txt)
                         if len(tags) >= 4:
                             return tags[:24]
+            except FloodWaitError:
+                raise
             except Exception:
                 pass
             return []
@@ -617,6 +661,8 @@ class TelegramJiSouManager:
         old_text = msg.message or ""
         try:
             await msg.click(target[0], target[1])
+        except FloodWaitError:
+            raise
         except Exception:
             return msg
         deadline = time.monotonic() + wait_sec
@@ -626,6 +672,8 @@ class TelegramJiSouManager:
                 fresh = await client.get_messages(entity, ids=msg.id)
                 if fresh and (fresh.message or "") != old_text:
                     return fresh
+            except FloodWaitError:
+                raise
             except Exception:
                 break
         return msg
@@ -635,8 +683,9 @@ class TelegramJiSouManager:
     ) -> tuple[list[dict], list[str]]:
         lock = self._bot_locks.setdefault(bot, asyncio.Lock())
         async with lock:
+            self._check_backoff()
             entity = await client.get_entity(bot)
-            sess_key = (bot, query, tg_filter)
+            sess_key = (bot, query, tg_filter, sort)
 
             # 翻页模式：直接点击上一条搜索结果上的「下一页」按钮
             if page > 1 and sess_key in self._search_sessions:
@@ -675,6 +724,8 @@ class TelegramJiSouManager:
                         refreshed = await client.get_messages(entity, ids=best_msg.id)
                         if refreshed:
                             best_msg = refreshed
+                    except FloodWaitError:
+                        raise
                     except Exception:
                         pass
                     break

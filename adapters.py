@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import base64
 import gzip
+import hashlib
 import html as html_mod
 import json
 import os
 import re
-import ssl
 import sys
 
 sys.dont_write_bytecode = True
@@ -29,8 +29,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+
+from translator import JAV_CODE_RE
 
 try:
     from curl_cffi import requests as cffi_requests
@@ -59,6 +62,33 @@ CATEGORIES = [
 # --------------------------------------------------------------------------- #
 # 基础解析工具
 # --------------------------------------------------------------------------- #
+def stable_id(url: str) -> str:
+    return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+
+
+def default_proxy() -> str | None:
+    proxies = urllib.request.getproxies()
+    # 单独设置 NO_PROXY 时 Windows 的 getproxies() 可能只返回 no，遗漏注册表。
+    if sys.platform == "win32" and set(proxies) == {"no"}:
+        proxies = urllib.request.getproxies_registry()
+    return (proxies.get("https") or proxies.get("http") or proxies.get("all") or proxies.get("socks"))
+
+
+def _no_results(text: str) -> bool:
+    # 不匹配脚本里的本地化文案，也不把 "10 results" 误判成零条。
+    if re.search(r'"(?:totalResults|totalVideos|resultsCount)"\s*:\s*0\b|"noResults"\s*:\s*true', text):
+        return True
+    body = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", text, flags=re.I | re.S)
+    if re.search(r"""(?:class|id)=["'][^"']*\b(?:no[-_]?results?|nothing[-_]?found|search[-_]empty)\b""",
+                 body, re.I):
+        return True
+    visible = html_mod.unescape(re.sub(r"<[^>]*>", " ", body))
+    return bool(re.search(
+        r"\bnothing\s+found\b|\b(?:no|0)\s+(?:search\s+|matching\s+)?(?:results?|videos?|matches)\b"
+        r"|\b(?:couldn['’]t|didn['’]t|could not|did not)\s+find\b"
+        r"|无搜索结果|没有找到|未找到|暂无相关", visible, re.I))
+
+
 def _first(pattern: str, text: str, flags: int = re.S) -> str:
     m = re.search(pattern, text, flags)
     return m.group(1) if m else ""
@@ -196,24 +226,34 @@ def _fix_url(u: str, base: str = "") -> str:
 # --------------------------------------------------------------------------- #
 # HTTP 客户端（优先 curl_cffi 浏览器 TLS 指纹，自动降级 urllib）
 # --------------------------------------------------------------------------- #
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class HttpClient:
     def __init__(self, proxy: str | None, timeout: float):
-        self.proxy = (proxy or "").strip() or None
+        self.proxy = (proxy or "").strip() or default_proxy()
         self.timeout = timeout
-        self._env_proxy = (
-            self.proxy
-            or os.environ.get("HTTPS_PROXY")
-            or os.environ.get("HTTP_PROXY")
-            or os.environ.get("ALL_PROXY")
-            or ""
-        ).strip() or None
-        handlers = [
-            urllib.request.ProxyHandler({"http": self.proxy, "https": self.proxy})
-            if self.proxy
-            else urllib.request.ProxyHandler()
-        ]
-        handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-        self.opener = urllib.request.build_opener(*handlers)
+        proxies = {"http": self.proxy, "https": self.proxy} if self.proxy else None
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+        self.asset_opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect())
+        if HAS_CURL_CFFI:
+            # Session 默认使用线程本地的 curl 句柄，复用连接但不跨请求保存站点 cookie。
+            options = {}
+            if sys.platform == "win32":
+                import certifi
+                from curl_cffi import CurlOpt
+                ca = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE") or certifi.where()
+                if not ca.isascii():
+                    # Windows libcurl 用系统代码页打开 CA 文件，UTF-8 中文路径会报 curl 77。
+                    try:
+                        options[CurlOpt.CAINFO] = ca.encode("mbcs")
+                    except UnicodeEncodeError:
+                        pass
+            self.session = cffi_requests.Session(
+                proxies=proxies, impersonate="chrome", curl_options=options, discard_cookies=True,
+            )
 
     def headers(self, extra: dict | None = None) -> dict:
         h = {
@@ -241,17 +281,7 @@ class HttpClient:
     ) -> str:
         t = timeout or self.timeout
         if impersonate and HAS_CURL_CFFI:
-            proxies = {"http": self._env_proxy, "https": self._env_proxy} if self._env_proxy else None
-            req_headers = dict(headers or {})
-            r = cffi_requests.get(
-                url,
-                params=params,
-                headers=req_headers,
-                proxies=proxies,
-                impersonate="chrome",
-                timeout=t,
-                allow_redirects=True,
-            )
+            r = self.session.get(url, params=params, headers=headers, timeout=t, allow_redirects=True)
             if r.status_code >= 400:
                 raise urllib.error.HTTPError(url, r.status_code, f"HTTP {r.status_code}", r.headers, None)
             return r.text
@@ -271,21 +301,39 @@ class HttpClient:
     ):
         return json.loads(self.get_text(url, params=params, headers=headers, timeout=timeout, impersonate=impersonate))
 
-    def get_bytes(self, url: str, headers: dict | None = None, timeout: float | None = None) -> tuple[int, str, bytes]:
-        t = timeout or self.timeout
-        if HAS_CURL_CFFI:
-            proxies = {"http": self._env_proxy, "https": self._env_proxy} if self._env_proxy else None
-            r = cffi_requests.get(
-                url,
-                headers=dict(headers or {}),
-                proxies=proxies,
-                impersonate="chrome",
-                timeout=t,
-                allow_redirects=True,
-            )
-            return r.status_code, r.headers.get("content-type", "application/octet-stream"), r.content
-        with self.open(url, headers=headers, timeout=t) as r:
-            return getattr(r, "status", 200) or 200, r.headers.get("Content-Type") or "application/octet-stream", r.read()
+    @contextmanager
+    def asset(self, url: str, headers: dict, timeout: float, allowed):
+        """在发送下一跳请求前验证 Location，两种传输都禁止自动跳转。"""
+        for _ in range(6):
+            if not allowed(url):
+                raise PermissionError("host not allowed")
+            response = None
+            if HAS_CURL_CFFI:
+                try:
+                    response = self.session.get(url, headers=headers, timeout=timeout, stream=True,
+                                                allow_redirects=False, accept_encoding="identity")
+                except cffi_requests.RequestsError:
+                    pass
+            if response is None:
+                req = urllib.request.Request(url, headers=self.headers(headers))
+                try:
+                    response = self.asset_opener.open(req, timeout=timeout)
+                except urllib.error.HTTPError as exc:
+                    response = exc
+                status = response.code
+                chunks = iter(lambda: response.read(65536), b"")
+            else:
+                status = response.status_code
+                chunks = response.iter_content()
+            try:
+                if status in (301, 302, 303, 307, 308) and response.headers.get("Location"):
+                    url = urllib.parse.urljoin(url, response.headers["Location"])
+                    continue
+                yield status, response.headers, chunks
+                return
+            finally:
+                response.close()
+        raise ValueError("too many redirects")
 
 
 class RateLimiter:
@@ -390,11 +438,18 @@ class PornHubAdapter(Adapter):
         elif sort == "long":
             params["o"] = "lg"
         txt = self.http.get_text("https://www.pornhub.com/video/search", params=params)
-        positions = [m.start() for m in re.finditer(r'<li class="pcVideoListItem', txt)]
+        main = re.search(r"""<ul\b[^>]*\bid=["']videoSearchResult["'][^>]*>(.*?)</ul>""", txt, re.I | re.S)
+        if not main:
+            return []
+        txt = main[1]
+        positions = [m.start() for m in re.finditer(r'<li\b[^>]*class="[^"]*\bpcVideoListItem\b', txt)]
         out, seen = [], set()
         for i, pos in enumerate(positions):
             end = positions[i + 1] if i + 1 < len(positions) else min(len(txt), pos + 9000)
             b = txt[pos:end]
+            if re.search(r"\b(?:ad|ads|advertisement|sponsored|promoted|recommended|premiumPromo)\b",
+                         b.split(">", 1)[0], re.I):
+                continue
             vkey = _first(r'data-video-vkey="([^"]+)"', b)
             if not vkey or vkey in seen:
                 continue
@@ -432,7 +487,7 @@ class XtubesAdapter(Adapter):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
         if self.site == "xvideos":
-            params = {"k": q, "p": page}
+            params = {"k": q, "p": max(0, page - 1)}
             if sort == "new":
                 params["sort"] = "uploaddate"
             elif sort == "long":
@@ -441,7 +496,7 @@ class XtubesAdapter(Adapter):
                 params["sort"] = "views"
             txt = self.http.get_text("https://www.xvideos.com/", params=params)
         else:
-            txt = self.http.get_text("https://www.xnxx.com/search/%s/%d" % (urllib.parse.quote_plus(q), page))
+            txt = self.http.get_text("https://www.xnxx.com/search/%s/%d" % (urllib.parse.quote_plus(q), max(0, page - 1)))
         positions = [m.start() for m in re.finditer(r'<div id="video_', txt)]
         out, seen = [], set()
         for i, pos in enumerate(positions):
@@ -514,6 +569,8 @@ class XHamsterAdapter(Adapter):
         elif sort == "long":
             params["sort"] = "duration"
         txt = self.http.get_text("https://xhamster.com/search/" + urllib.parse.quote(q, safe=""), params=params)
+        if _no_results(txt):
+            return []
         idx = txt.find('"videoThumbProps":[')
         if idx < 0:
             return []
@@ -564,7 +621,12 @@ class EpornerAdapter(Adapter):
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
-        txt = self.http.get_text("https://www.eporner.com/search/%s/" % urllib.parse.quote_plus(q), params={"page": page})
+        try:
+            txt = self.http.get_text("https://www.eporner.com/search/%s/" % urllib.parse.quote_plus(q), params={"page": page})
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div class="mb[^"]*"[^>]*data-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -636,11 +698,20 @@ class RedTubeAdapter(Adapter):
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
-        data = self.http.get_json(self.API, params={
-            "data": "redtube.Videos.searchVideos", "search": q,
-            "thumbsize": "medium", "page": page, "output": "json",
-        })
+        try:
+            data = self.http.get_json(self.API, params={
+                "data": "redtube.Videos.searchVideos", "search": q,
+                "thumbsize": "medium", "page": page, "output": "json",
+            })
+        except json.JSONDecodeError as exc:
+            if _no_results(exc.doc):
+                return []
+            raise
         out = []
+        if not isinstance(data, dict) or str(data.get("count")) == "0" or data.get("noResults"):
+            return []
+        if _no_results(str(data.get("message") or data.get("error") or "")):
+            return []
         for wrap in (data.get("videos") or []):
             v = wrap.get("video") if isinstance(wrap, dict) else None
             if not isinstance(v, dict) or not v.get("video_id"):
@@ -676,6 +747,8 @@ class MindGeekBoxAdapter(Adapter):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
         txt = self.http.get_text(self.search_url, params={self.q_param: q, "page": page})
+        if _no_results(txt):
+            return []
         starts = [m.start() for m in re.finditer(r'class="video-box\b', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -844,7 +917,8 @@ class MissAVAdapter(Adapter):
             thumb = _first(r'<img[^>]*data-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
             prev = _first(r'<video[^>]*data-src="(https?://[^"]+)"', b)
             dur = _parse_duration(_first(r'bg-gray-800[^>]*>\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<', b))
-            tags = []
+            match = JAV_CODE_RE.search(code)
+            tags = [match[0].upper()] if match else []
             quality = ""
             if "中文字幕" in b:
                 tags.append("中文字幕")
@@ -1008,6 +1082,8 @@ class NoodleMagAdapter(Adapter):
         elif sort == "new":
             params["sort"] = "0"
         txt = self.http.get_text("https://noodlemagazine.com/video/" + urllib.parse.quote(q, safe=""), params=params)
+        if _no_results(txt):
+            return []
         starts = [m.start() for m in re.finditer(r'class="item"\s+data-video-title-base=', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -1106,6 +1182,7 @@ class KemonoBaseAdapter(Adapter):
             params["q"] = q
         data = self.http.get_json(f"https://{self.site_host}/api/v1/posts", params=params)
         posts = data.get("posts") if isinstance(data, dict) else data
+        terms = [t.lstrip("@").casefold() for t in q.split()]
         out, seen = [], set()
         for p in posts if isinstance(posts, list) else []:
             if not isinstance(p, dict):
@@ -1138,6 +1215,12 @@ class KemonoBaseAdapter(Adapter):
                         media.append(f"https://{self.site_host}/data{path}")
 
             title = _clean(p.get("title") or "") or _clean(_strip_tags(p.get("substring") or "")) or f"{svc}/{user} #{pid}"
+            snippet = _clean(_strip_tags(p.get("substring") or p.get("content") or ""))[:500]
+            creator = str(p.get("username") or p.get("name") or user)
+            # API 有时忽略 q 返回全站时间线。保留能在帖子或作者上核对的命中。
+            blob = f"{title} {snippet} {creator} {user}".casefold()
+            if terms and not any(t in blob for t in terms):
+                continue
             tags = [svc]
             if len(files) > 1:
                 tags.append(f"{len(files)} 附件")
@@ -1146,7 +1229,7 @@ class KemonoBaseAdapter(Adapter):
                 title=title,
                 url=f"https://{self.site_host}/{svc}/user/{user}/post/{pid}",
                 media=media, thumb=thumb,
-                author=f"{user} ({svc})",
+                author=f"{creator} ({svc})", snippet=snippet,
                 created=_parse_time(p.get("published")),
                 tags=tags,
                 kind="video" if has_video else "image",
@@ -1314,7 +1397,7 @@ class IwaraAdapter(Adapter):
                 uid="iwara:" + vid, source=self.name, id=vid, category=self.category,
                 title=_clean(v.get("title") or vid),
                 url=f"https://www.iwara.tv/video/{vid}/{slug}" if slug else f"https://www.iwara.tv/video/{vid}",
-                media=[], thumb=thumb,
+                media=media, thumb=thumb,
                 duration=float(fobj["duration"]) if fobj.get("duration") else None,
                 width=fobj.get("width"), height=fobj.get("height"),
                 views=_to_int(v.get("numViews")), likes=_to_int(v.get("numLikes")),
@@ -1461,7 +1544,8 @@ class TelegramJiSouAdapter(Adapter):
         if not self.tg_manager:
             return []
         tg_filter = (extra or {}).get("tg_filter") or ""
-        rows, errs = self.tg_manager.search(q or "", page, tg_filter=tg_filter, sort=sort)
+        rows, errs = self.tg_manager.search(q or "", page, tg_filter=tg_filter, sort=sort,
+                                           pages=(extra or {}).get("tg_pages", 1))
         out = []
         for r in rows:
             out.append(Item(
@@ -1530,8 +1614,8 @@ class TelegramWebAdapter(Adapter):
                 author = "@" + ch
                 deep = f"tg://resolve?domain={ch}&post={post_id}" if post_id else f"tg://resolve?domain={ch}"
             out.append(Item(
-                uid=f"tg_web:y:{abs(hash(url)) % 10**10}",
-                source=self.name, id=str(abs(hash(url)) % 10**10), category=self.category,
+                uid=f"tg_web:y:{stable_id(url)}",
+                source=self.name, id=stable_id(url), category=self.category,
                 title=title, url=url, tg_url=deep, author=author,
                 snippet=snip[:180], tags=["t.me", "公开频道"],
                 kind="channel", quality="TG",
@@ -1560,8 +1644,8 @@ class TelegramWebAdapter(Adapter):
             desc = _clean(_strip_tags(_first(r'tg-channel__description[^>]*>(.*?)</div>', b)))
             is_priv = "tg-option--private" in b
             out.append(Item(
-                uid=f"tg_web:tg:{abs(hash(full_url)) % 10**10}",
-                source=self.name, id=str(abs(hash(full_url)) % 10**10), category=self.category,
+                uid=f"tg_web:tg:{stable_id(full_url)}",
+                source=self.name, id=stable_id(full_url), category=self.category,
                 title=_clean(name), url=full_url, thumb=_unescape(avatar),
                 views=subs, snippet=desc[:180],
                 tags=["TG频道", "私密" if is_priv else "公开"],
@@ -1661,8 +1745,8 @@ class WebSearchAdapter(Adapter):
             title = _clean(_strip_tags(a.group(2)))
             snip = _clean(_strip_tags(_first(r'<div class="compText[^"]*"[^>]*>(.*?)</div>', blk)))
             out.append(Item(
-                uid=f"web:{abs(hash(url)) % 10**10}", source=self.name,
-                id=str(abs(hash(url)) % 10**10), category=self.category,
+                uid=f"web:{stable_id(url)}", source=self.name,
+                id=stable_id(url), category=self.category,
                 title=title, url=url, author=host, snippet=snip[:200],
                 tags=[host, "全网"], kind="web", quality="WEB",
             ))
@@ -1698,7 +1782,7 @@ class WebVideoAdapter(Adapter):
             except Exception:
                 continue
             url = meta.get("murl") or meta.get("pgurl") or ""
-            mid = meta.get("mid") or str(abs(hash(url)) % 10**10)
+            mid = meta.get("mid") or stable_id(url)
             if not url or mid in seen:
                 continue
             seen.add(mid)

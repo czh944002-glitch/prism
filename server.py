@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import math
 import os
 import re
 import sqlite3
@@ -20,7 +21,8 @@ sys.dont_write_bytecode = True  # 防止生成 __pycache__ 导致 Chrome 拒绝�
 
 import threading
 import time
-import urllib.error
+import unicodedata
+from collections import Counter
 import urllib.parse
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,7 +50,7 @@ from adapters import (  # noqa: E402
     _clean,
 )
 from tg_client import TelegramJiSouManager  # noqa: E402
-from translator import AutoTranslator  # noqa: E402
+from translator import AutoTranslator, JAV_CODE_RE, normalize_code  # noqa: E402
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
@@ -215,36 +217,142 @@ def _rank(it: Item) -> float:
     return (pop + 1.0) ** 0.5 * rec * q
 
 
-def merge_items(per_source: dict[str, list[Item]], names: list[str], sort: str) -> list[Item]:
-    all_items: list[Item] = []
-    seen = set()
-    for n in names:
-        for it in per_source.get(n, []):
-            if it.uid in seen:
-                continue
-            seen.add(it.uid)
-            all_items.append(it)
-    if sort == "hot":
-        return sorted(all_items, key=lambda it: (_rank(it), it.views or 0, it.likes or 0), reverse=True)
-    if sort == "new":
-        return sorted(all_items, key=lambda it: (it.created or 0.0, _rank(it)), reverse=True)
-    if sort == "long":
-        return sorted(all_items, key=lambda it: (it.duration or 0.0, _rank(it)), reverse=True)
+def _normal(text: str) -> str:
+    return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", text).casefold()).strip()
 
-    # 综合排序：轮询穿插，保证每个命中的源都在前排展示，避免单源刷屏
-    lists = [list(per_source.get(n, [])) for n in names if per_source.get(n)]
-    out: list[Item] = []
-    idxs = [0] * len(lists)
-    while True:
-        added = False
-        for j, lst in enumerate(lists):
-            if idxs[j] < len(lst):
-                out.append(lst[idxs[j]])
-                idxs[j] += 1
-                added = True
-        if not added:
-            break
-    return out
+
+def _term_pattern(group: list[str]) -> re.Pattern:
+    parts = []
+    for alias in group:
+        term = _normal(alias)
+        if not term:
+            continue
+        pat = re.escape(term)
+        if term.isascii():
+            pat = r"(?<![a-z0-9])" + pat + r"(?![a-z0-9])"
+        parts.append(pat)
+    return re.compile("|".join(parts) or r"(?!)")
+
+
+_SUB = re.compile(r"中字|中文(?:字|硬|软)幕|chinese sub(?:title)?s?\b", re.I)
+_QUALITY = re.compile(r"\b(4k|uhd|2160p|1080p|720p|480p|fhd|hd)\b", re.I)
+_RESOLUTION = {"4k": 2160, "uhd": 2160, "2160p": 2160, "1080p": 1080, "fhd": 1080,
+               "720p": 720, "hd": 720, "480p": 480}
+
+
+@dataclass
+class Candidate:
+    item: Item
+    key: str
+    terms: dict[int, float]
+    length: int
+    rrf: float
+    sub_zh: bool
+    resolution: int
+    reason: str
+
+
+def _candidate(it: Item, rank: int, quality: float, intent: dict, patterns: list,
+               strict: bool) -> Candidate | None:
+    it.title = _clean(it.title)
+    tags = " ".join(it.tags)
+    fields = [it.title, it.author or "", tags, it.snippet or ""]
+    if any(BLOCKED_RE.search(f) for f in fields):
+        return None
+    title, author, labels, snippet = map(_normal, fields)
+    evidence = " | ".join([it.title, *it.tags, it.quality or "", it.id if it.category == "jav" else ""])
+    evidence = unicodedata.normalize("NFKC", evidence)
+    sub = bool(_SUB.search(evidence))
+    resolutions = [_RESOLUTION[m[0].lower()] for m in _QUALITY.finditer(evidence)]
+    code = normalize_code(intent["code"])
+    tf = {}
+    reasons = []
+    if code:
+        codes = {normalize_code(m[0]) for m in JAV_CODE_RE.finditer(evidence + " | " + unicodedata.normalize("NFKC", fields[3]))}
+        if code not in codes:
+            return None
+        tf[0] = 3.0
+        reasons.append("番号 " + intent["code"])
+    for idx, pattern in enumerate(patterns):
+        if code and idx == 0:
+            continue
+        term = intent["terms"][idx][0]
+        freq = (2 * len(pattern.findall(title)) + 3 * len(pattern.findall(author))
+                + len(pattern.findall(labels)) + 0.5 * len(pattern.findall(snippet)))
+        if sub and term in ("中字", "中文字幕"):
+            freq = max(1, freq)
+        if freq:
+            tf[idx] = freq
+            reasons.append(term)
+        elif strict and (term in intent["names"] or term.startswith("@")):
+            return None
+    if strict and intent["type"] != "empty" and not tf:
+        return None
+
+    # 普通标题中的 "part 12"、"HD 1080" 等不能作为跨源番号。
+    if not code:
+        for m in JAV_CODE_RE.finditer(evidence):
+            if it.category == "jav" or " " not in m[0]:
+                code = normalize_code(m[0])
+                break
+    canonical = _normal(_QUALITY.sub("", _SUB.sub("", it.title))).replace(" ", "")
+    key = "title:" + canonical if canonical else it.uid
+    if code:
+        key = "code:" + code
+    reason = "命中 " + " · ".join(reasons) if reasons else ("兜底结果" if patterns else "站内推荐")
+    length = max(1, len((title + " " + labels + " " + snippet).split()))
+    return Candidate(it, key, tf, length, quality / (60 + rank), sub,
+                     max([it.height or 0, *resolutions]), reason)
+
+
+def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: str,
+                intent: dict) -> tuple[list[dict], int]:
+    assert STATE
+    rows = [row for n in names for row in per_source.get(n, [])]
+    if not rows:
+        return [], 0
+    groups = {}
+    df = Counter()
+    for row in rows:
+        groups.setdefault(row.key, []).append(row)
+        df.update(row.terms.keys())
+    avg = sum(r.length for r in rows) / len(rows)
+    idf = {t: math.log1p((len(rows) - count + .5) / (count + .5)) for t, count in df.items()}
+    term_count = len(intent["terms"])
+
+    def relevance(r):
+        if not r.terms:
+            return 0.0
+        # BM25 长度归一化，覆盖率主导，避免高频单词压过多词命中。
+        k = 1.2 * (.25 + .75 * r.length / avg)
+        bm25 = sum(idf[t] * f * 2.2 / (f + k) for t, f in r.terms.items())
+        return 68 * len(r.terms) / term_count + 20 * bm25 / (1 + bm25)
+
+    def link(r):
+        it = r.item
+        return {"source": it.source, "source_name": STATE.adapters[it.source].label,
+                "url": it.url, "quality": it.quality, "sub_zh": r.sub_zh,
+                "duration": it.duration, "tg_link": it.tg_url}
+
+    merged = []
+    for copies in groups.values():
+        copies.sort(key=lambda r: (bool(r.terms), r.sub_zh, r.resolution, relevance(r), r.rrf), reverse=True)
+        best = copies[0]
+        item = best.item
+        # 每个来源最多贡献一次倒数排名。合并多站证据，但不让热榜压过词项。
+        votes = {}
+        for r in copies:
+            votes[r.item.source] = max(votes.get(r.item.source, 0), r.rrf)
+        rrf = sum(votes.values())
+        score = min(100, relevance(best) + 12 * min(1, 45 * rrf)) if best.terms else 0
+        card = item.to_dict()
+        card.update(link(best), score=round(score, 2), match_reason=best.reason,
+                    alternatives=[link(r) for r in copies[1:]])
+        order = {"latest": item.created or 0, "duration": item.duration or 0}
+        primary = _rank(item) if sort == "hot" else order.get(sort, score)
+        merged.append(((primary, score, rrf), card))
+    merged.sort(key=lambda pair: pair[0], reverse=True)
+    return [card for _, card in merged], len(rows) - len(merged)
 
 
 def persist_items(items: list[Item]) -> None:
@@ -312,104 +420,152 @@ def offline_search(q: str, tags: list[str], names: list[str]) -> list[dict]:
     return out
 
 
-def api_search(qs: dict) -> dict:
+_SEARCH_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=24, thread_name_prefix="prism-search")
+_CODE_SOURCES = {"noodlemag", "pornhub", "xvideos", "xnxx", "xhamster", "eporner", "porntrex",
+                 "web_search", "web_video"}
+
+
+def _sources(qs, intent):
     assert STATE
-    q = (qs.get("q") or "").strip()
-    tags = [t for t in re.split(r"[\s,]+", qs.get("tags", "")) if t] if qs.get("tags") else []
+    adapters = STATE.adapters
+    enabled = [n for n in adapters if is_enabled(n)]
+    category = (qs.get("cat") or qs.get("category") or "all").strip().lower()
+    selected = {n.strip() for n in qs.get("sources", "").split(",") if n.strip()}
+    if selected == {"all"}:
+        selected.clear()
+    if category != "all":
+        return [n for n in adapters if adapters[n].category == category and (not selected or n in selected)]
+    names = [n for n in adapters if n in selected] if selected else enabled
+    # 旧 UI 会把全部已启用的源也作为 sources 参数发送。
+    if selected and selected != set(enabled) and selected != set(adapters):
+        return names
+    if intent["type"] == "jav_code":
+        return [n for n in names if adapters[n].category in ("jav", "telegram") or n in _CODE_SOURCES]
+    return names
+
+
+def _number(qs, name, limit):
     try:
-        page = max(1, min(50, int(qs.get("page") or 1)))
-    except ValueError:
-        page = 1
+        return max(1, min(limit, int(qs.get(name) or 1)))
+    except (ValueError, TypeError):
+        return 1
+
+
+def search_events(qs: dict, stream: bool = True):
+    assert STATE
+    started = time.monotonic()
+
+    def elapsed():
+        return int((time.monotonic() - started) * 1000)
+
+    q = qs.get("q", "").strip()
+    tags = qs.get("tags", "").replace(",", " ").split()
+    query = " ".join([q, *tags]).strip()
+    page = _number(qs, "page", 50)
     sort = qs.get("sort") or "mixed"
-    if sort not in ("mixed", "hot", "new", "long"):
-        sort = "mixed"
-    category = (qs.get("category") or "").strip().lower()
-    tg_filter = (qs.get("tg_filter") or "").strip().lower()
+    canonical = {"mixed": "relevance", "new": "latest", "long": "duration"}.get(sort, sort)
+    if canonical not in ("relevance", "latest", "duration", "hot"):
+        sort, canonical = "mixed", "relevance"
+    adapter_sort = {"relevance": "mixed", "latest": "new", "duration": "long"}.get(canonical, canonical)
+    strict = qs.get("strict", "1") not in ("0", "false", "off")
+    offline = qs.get("offline") == "1"
+    auto = str(qs.get("auto_translate", STATE.cfg.get("auto_translate", True))).lower() not in ("0", "false", "off")
+    tr = STATE.translator.expand_query(query, enabled=auto)
+    intent = tr["intent"]
+    names = _sources(qs, intent)
+    adapters = STATE.adapters
+    meta = {"q": query, "intent": intent, "tr": tr, "total_sources": len(names), "planned_sources": names}
+    yield "meta", meta
 
-    names_param = qs.get("sources", "")
-    if names_param:
-        names = [n.strip() for n in names_param.split(",") if n.strip() and n.strip() in STATE.adapters]
-    elif category and category != "all":
-        names = [n for n, ad in STATE.adapters.items() if ad.category == category]
-    else:
-        names = [n for n in STATE.adapters if is_enabled(n)]
-
-    if not names:
-        return {"items": [], "errors": ["没有启用任何源"], "counts": {}, "page": page, "sort": sort, "q": q}
-    if qs.get("offline") == "1":
-        items = offline_search(q, tags, names)
-        counts: dict[str, int] = {}
-        for x in items:
-            counts[x["source"]] = counts.get(x["source"], 0) + 1
-        return {"items": items, "errors": [], "counts": counts, "page": 1, "sort": sort, "q": q, "offline": True}
-
-    query_text = " ".join([q] + tags).strip()
-    auto_tr_param = qs.get("auto_translate")
-    if auto_tr_param is None:
-        auto_tr = bool(STATE.cfg.get("auto_translate", True))
-    else:
-        auto_tr = auto_tr_param not in ("0", "false", "off")
-    key = (query_text, page, sort, tg_filter, auto_tr, tuple(sorted(names)))
-    now = time.time()
-    ttl = float(STATE.cfg.get("cache_ttl") or 300)
-    with STATE.cache_lock:
-        hit = STATE.cache.get(key)
-    if hit and now - hit[0] < ttl:
-        return hit[1]
-
-    t0 = time.monotonic()
-    trans = STATE.translator.expand_query(query_text, enabled=auto_tr)
-    per_source: dict[str, list[Item]] = {}
-    errors: list[str] = []
-    extra = {"tg_filter": tg_filter}
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(24, max(1, len(names))))
-    try:
-        futs = {
-            n: ex.submit(STATE.adapters[n].search, STATE.translator.query_for_source(n, trans), page, sort, extra)
-            for n in names
-        }
-        deadline = time.time() + 30
-        for n in names:
-            fut = futs[n]
-            try:
-                items = fut.result(timeout=max(0.5, deadline - time.time()))
-            except concurrent.futures.TimeoutError:
-                errors.append(n + ": 超时")
-                continue
-            except Exception as e:
-                errors.append(f"{n}: {type(e).__name__}: {str(e)[:140]}")
-                continue
-            keep, local_seen = [], set()
-            for it in items or []:
-                if not it or it.uid in local_seen:
-                    continue
-                if BLOCKED_RE.search(it.title or "") or BLOCKED_RE.search(" ".join(it.tags)):
-                    continue
-                local_seen.add(it.uid)
-                it.title = _clean(it.title)
-                keep.append(it)
-            per_source[n] = keep
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
-
-    merged = merge_items(per_source, names, sort)
-    counts = {n: len(per_source.get(n, [])) for n in names}
-    payload = {
-        "items": [it.to_dict() for it in merged],
-        "errors": errors,
-        "counts": counts,
-        "translations": trans,
-        "elapsed_ms": int((time.monotonic() - t0) * 1000),
-        "page": page,
-        "sort": sort,
-        "q": query_text,
-    }
-    # 不缓存空结果且有报错的情况，方便立即重试
-    if merged or not errors:
+    tg_filter = (qs.get("tg_type") or qs.get("tg_filter") or "").strip().lower()
+    tg_pages = _number(qs, "tg_pages", 5)
+    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages}
+    key = (query, page, sort, tg_filter, tg_pages, auto, strict, tuple(names))
+    ttl = float(STATE.cfg.get("cache_ttl", 300) or 0)
+    cacheable = ttl > 0 and not offline and bool(names)
+    if cacheable and qs.get("fresh") != "1":
         with STATE.cache_lock:
-            STATE.cache[key] = (now, payload)
-    persist_items(merged)
-    return payload
+            hit = STATE.cache.get(key)
+        if hit and time.monotonic() - hit[0] < ttl:
+            yield "done", {**hit[1], "cached": True, "elapsed_ms": elapsed()}
+            return
+
+    patterns = [_term_pattern(g) for g in intent["terms"]]
+    per_source, stats = {}, {}
+    errors = [] if names else ["没有启用任何源"]
+    counts = {n: 0 for n in names}
+    local = {}
+    if offline and names:
+        for entry in offline_search(q, tags, names):
+            it = Item(**{k: v for k, v in entry.items() if k in Item.__dataclass_fields__})
+            local.setdefault(it.source, []).append(it)
+
+    def collect(name):
+        ad = adapters[name]
+        t0 = time.monotonic()
+        term = STATE.translator.query_for_source(name, tr)
+        raw = local.get(name, []) if offline else ad.search(term, page, adapter_sort, extra) or []
+        rows, seen = [], set()
+        for rank, it in enumerate(raw, 1):
+            if not it or it.uid in seen:
+                continue
+            seen.add(it.uid)
+            candidate = _candidate(it, rank, ad.quality, intent, patterns, strict)
+            if candidate:
+                rows.append(candidate)
+        return rows, len(raw), int((time.monotonic() - t0) * 1000)
+
+    def snapshot():
+        items, count = merge_items(per_source, names, canonical, intent)
+        return {"items": items, "total": len(items), "dedup_count": count}
+
+    futures = {_SEARCH_POOL.submit(collect, n): n for n in names}
+    result = {"items": [], "total": 0, "dedup_count": 0}
+    try:
+        deadline = time.monotonic() + 30
+        while futures:
+            done, _ = concurrent.futures.wait(futures, timeout=max(0, deadline - time.monotonic()),
+                                               return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done or list(futures):
+                name = futures.pop(future)
+                label = adapters[name].label
+                error = ""
+                try:
+                    rows, raw, ms = future.result(timeout=0)
+                except Exception as exc:
+                    future.cancel()
+                    error = "超时" if isinstance(exc, TimeoutError) else f"{type(exc).__name__}: {str(exc)[:140]}"
+                    errors.append(f"{name}: {error}")
+                    rows, raw, ms = [], 0, elapsed()
+                per_source[name] = rows
+                counts[name] = len(rows)
+                stats[name] = {"source": name, "source_name": label, "count": len(rows), "raw": raw,
+                               "filtered": raw - len(rows), "elapsed_ms": ms, "error": error}
+                # 首批卡片出现时就可以收藏，即使后续更高画质版本成为主卡。
+                if not offline:
+                    persist_items([r.item for r in rows])
+                if stream or not futures:
+                    result = snapshot()
+                if stream:
+                    yield "batch", {**result, "source": name, "source_name": label, "stat": stats[name],
+                                    "completed": len(stats), "total_sources": len(names)}
+    finally:
+        for future in futures:
+            future.cancel()
+
+    payload = {**meta, **result, "stats": stats, "translations": tr, "counts": counts,
+               "errors": errors, "elapsed_ms": elapsed(), "cached": False, "offline": offline,
+               "page": 1 if offline else page, "sort": sort}
+    if cacheable and (result["items"] or not errors) and adapters is STATE.adapters:
+        with STATE.cache_lock:
+            if len(STATE.cache) >= 64:
+                STATE.cache.pop(next(iter(STATE.cache)))
+            STATE.cache[key] = (time.monotonic(), payload)
+    yield "done", payload
+
+
+def api_search(qs: dict) -> dict:
+    return next(data for event, data in search_events(qs, stream=False) if event == "done")
 
 
 def favs_list() -> list[dict]:
@@ -449,10 +605,18 @@ def _host_ok(url: str, ad: Adapter) -> bool:
         p = urllib.parse.urlparse(url)
     except Exception:
         return False
-    if p.scheme not in ("http", "https") or not p.hostname:
+    if (p.scheme not in ("http", "https") or not p.hostname or p.username is not None
+            or "\\" in url or not re.fullmatch(r"[a-z0-9.-]+(?::[0-9]+)?", p.netloc, re.I | re.ASCII)
+            or any(ord(c) < 32 for c in url)):
         return False
     host = p.hostname.lower()
     return any(host == h or host.endswith("." + h) for h in ad.hosts)
+
+
+_ORIGIN = re.compile(
+    r"https?://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?|(?:chrome|moz|edge)-extension://[a-z0-9_-]+",
+    re.I | re.ASCII,
+)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -461,6 +625,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def _origin_ok(self):
+        origins = self.headers.get_all("Origin", [])
+        return not origins or (len(origins) == 1 and bool(_ORIGIN.fullmatch(origins[0])))
+
+    def end_headers(self):
+        if self.headers.get("Origin") and self._origin_ok():
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+        self.send_header("Vary", "Origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
 
     def _read_json(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -477,7 +652,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -488,8 +662,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
     def do_OPTIONS(self):
+        if not self._origin_ok():
+            return self._json({"error": "origin not allowed"}, 403)
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Content-Length", "0")
@@ -504,6 +679,10 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 data = (STATIC / "index.html").read_bytes()
                 return self._send(200, data, "text/html; charset=utf-8")
+            if path.startswith("/static/"):
+                return self._static(path[len("/static/"):])
+            if path == "/api/search/stream":
+                return self._stream_search(qs)
             if path == "/health":
                 return self._json({
                     "ok": True,
@@ -517,7 +696,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({
                     "sources": sources_info(),
                     "categories": CATEGORIES,
-                    "tg": STATE.tg.status(),
+                    "tg": STATE.tg.status(cached_only=True),
                 })
             if path == "/api/search":
                 return self._json(api_search(qs))
@@ -528,6 +707,8 @@ class Handler(BaseHTTPRequestHandler):
                     safe = json.loads(json.dumps(STATE.cfg))
                 if safe.get("sources", {}).get("tg_jisou", {}).get("api_hash"):
                     safe["sources"]["tg_jisou"]["api_hash"] = "********"
+                if safe.get("sources", {}).get("redgifs", {}).get("user_token"):
+                    safe["sources"]["redgifs"]["user_token"] = "********"
                 return self._json(safe)
             if path == "/api/tg/status":
                 return self._json(STATE.tg.status())
@@ -551,6 +732,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
     def do_POST(self):
+        if not self._origin_ok():
+            return self._json({"error": "origin not allowed"}, 403)
         assert STATE
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -566,9 +749,10 @@ class Handler(BaseHTTPRequestHandler):
                     if "proxy" in body:
                         cfg["proxy"] = (body["proxy"] or "").strip() or None
                     if "cache_ttl" in body:
-                        cfg["cache_ttl"] = max(0, int(body["cache_ttl"] or 300))
-                    if "redgifs_token" in body:
-                        cfg.setdefault("sources", {}).setdefault("redgifs", {})["user_token"] = str(body["redgifs_token"] or "").strip()
+                        cfg["cache_ttl"] = max(0, int(body["cache_ttl"]))
+                    token = body.get("redgifs_token", body.get("sources", {}).get("redgifs", {}).get("user_token"))
+                    if token is not None and str(token).strip() != "********":
+                        cfg.setdefault("sources", {}).setdefault("redgifs", {})["user_token"] = str(token).strip()
                     if "tg_channels" in body:
                         raw = body["tg_channels"]
                         if isinstance(raw, str):
@@ -617,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
 
     def do_DELETE(self):
+        if not self._origin_ok():
+            return self._json({"error": "origin not allowed"}, 403)
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path.startswith("/api/fav/"):
@@ -625,60 +811,97 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "uid": uid})
         return self._json({"error": "not found"}, 404)
 
+    def _static(self, relpath: str):
+        path = urllib.parse.unquote(relpath)
+        if any(c in path for c in ("\\", ":", "\0")) or ".." in path.split("/"):
+            return self._json({"error": "invalid path"}, 403)
+        root = STATIC.resolve()
+        target = (root / path).resolve()
+        if root not in target.parents:
+            return self._json({"error": "invalid path"}, 403)
+        if not target.is_file():
+            return self._json({"error": "not found"}, 404)
+        mime = {".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+                ".svg": "image/svg+xml", ".ico": "image/x-icon", ".png": "image/png",
+                ".woff2": "font/woff2", ".html": "text/html; charset=utf-8"}
+        return self._send(200, target.read_bytes(), mime.get(target.suffix.lower(), "application/octet-stream"),
+                          "no-cache")
+
+    def _stream_search(self, qs: dict):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        events = search_events(qs)
+        try:
+            for event, data in events:
+                line = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                self.wfile.write(f"event: {event}\ndata: {line}\n\n".encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:
+            error = json.dumps({"error": str(exc)})
+            self.wfile.write(f"event: error\ndata: {error}\n\n".encode())
+        finally:
+            events.close()
+
     def _proxy_asset(self, qs: dict, stream: bool):
         assert STATE
-        u = qs.get("u", "")
-        s = qs.get("s", "")
-        ad = STATE.adapters.get(s)
-        if not ad or not _host_ok(u, ad):
+        url = qs.get("u", "")
+        ad = STATE.adapters.get(qs.get("s", ""))
+        if not ad or not _host_ok(url, ad):
             return self._json({"error": "host not allowed"}, 400)
-        headers = dict(ad.asset_headers())
-        if not stream:
-            headers["Accept"] = "image/avif,image/webp,image/*,*/*;q=0.8"
-            try:
-                status, ctype, data = STATE.http.get_bytes(u, headers=headers, timeout=18)
-                return self._send(status, data, ctype, "public, max-age=86400")
-            except urllib.error.HTTPError as e:
-                return self._json({"error": f"upstream {e.code}"}, 502)
-            except Exception as e:
-                return self._json({"error": str(e)}, 502)
-
-        headers["Accept"] = "*/*"
-        rng = self.headers.get("Range")
-        if rng:
-            headers["Range"] = rng
+        headers = {**ad.asset_headers(), "Accept-Encoding": "identity",
+                   "Accept": "*/*" if stream else "image/avif,image/webp,image/*,*/*;q=0.8"}
+        if stream and self.headers.get("Range"):
+            headers["Range"] = self.headers["Range"]
+        started = False
         try:
-            r = STATE.http.open(u, headers=headers, timeout=45)
-        except urllib.error.HTTPError as e:
-            self.send_response(e.code)
-            cr = e.headers.get("Content-Range") if e.headers else None
-            if cr:
-                self.send_header("Content-Range", cr)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        except Exception as e:
-            return self._json({"error": str(e)}, 502)
-        with r:
-            status = getattr(r, "status", 200) or 200
-            ctype = r.headers.get("Content-Type") or "video/mp4"
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            for k in ("Content-Length", "Content-Range", "Accept-Ranges"):
-                v = r.headers.get(k)
-                if v:
-                    self.send_header(k, v)
-            self.send_header("Cache-Control", "public, max-age=3600")
-            self.end_headers()
-            try:
-                while True:
-                    chunk = r.read(64 * 1024)
-                    if not chunk:
-                        break
+            with STATE.http.asset(url, headers, 45 if stream else 18,
+                                  lambda u: _host_ok(u, ad)) as (status, upstream, chunks):
+                if not 200 <= status < 300:
+                    self.send_response(status)
+                    if upstream.get("Content-Range"):
+                        self.send_header("Content-Range", upstream["Content-Range"])
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                mime = upstream.get("Content-Type", "").split(";")[0].lower()
+                if not mime.startswith(("video/", "audio/", "image/")) or mime == "image/svg+xml":
+                    mime = "application/octet-stream"
+                if not stream:
+                    limit = 10 * 1024 * 1024
+                    if int(upstream.get("Content-Length") or 0) > limit:
+                        return self._json({"error": "thumbnail too large"}, 413)
+                    body = bytearray()
+                    for chunk in chunks:
+                        if len(body) + len(chunk) > limit:
+                            return self._json({"error": "thumbnail too large"}, 413)
+                        body.extend(chunk)
+                    return self._send(status, body, mime, "public, max-age=86400")
+
+                self.send_response(status)
+                self.send_header("Content-Type", mime)
+                for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                    if upstream.get(name):
+                        self.send_header(name, upstream[name])
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                started = True
+                for chunk in chunks:
                     self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except Exception as exc:
+            if started:
+                self.close_connection = True
+            else:
+                return self._json({"error": str(exc)}, 403 if isinstance(exc, PermissionError) else 502)
 
 
 def main() -> None:
