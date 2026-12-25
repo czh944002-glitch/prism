@@ -19,17 +19,18 @@ export function abortActiveSearch() {
 }
 
 export function openExternal(url) {
-  if (!url) return;
-  if (window.pywebview || /^tg:\/\//i.test(url)) {
+  const clean = String(url == null ? "" : url).trim();
+  if (!clean || !/^(?:https?:\/\/|tg:\/\/)/i.test(clean)) return;
+  if (window.pywebview || /^tg:\/\//i.test(clean)) {
     fetch("/api/open", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url: clean }),
     }).catch(() => {
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(clean, "_blank", "noopener,noreferrer");
     });
   } else {
-    window.open(url, "_blank", "noopener,noreferrer");
+    window.open(clean, "_blank", "noopener,noreferrer");
   }
 }
 
@@ -303,6 +304,7 @@ export async function startSearchRequest(opts, callbacks) {
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
     let gotDone = false;
+    let gotError = false;
 
     const dispatchBlock = (block) => {
       const parsed = parseSseBlock(block);
@@ -315,6 +317,7 @@ export async function startSearchRequest(opts, callbacks) {
         gotDone = true;
         callbacks.onDone?.(parsed.data);
       } else if (parsed.event === "error") {
+        gotError = true;
         callbacks.onError?.(new Error(parsed.data?.error || String(parsed.data || "流式检索异常")));
       }
     };
@@ -339,7 +342,7 @@ export async function startSearchRequest(opts, callbacks) {
       }
     }
 
-    if (!signal.aborted && !gotDone) {
+    if (!signal.aborted && !gotDone && !gotError) {
       callbacks.onDone?.(null);
     }
   } catch (e) {

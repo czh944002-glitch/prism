@@ -57,6 +57,19 @@ export const esc = (s) =>
     "'": "&#39;",
   }[c]));
 
+const SAFE_URL_RE = /^(?:https?:\/\/|tg:\/\/)/i;
+const SAFE_HTTP_RE = /^https?:\/\//i;
+
+export function safeUrl(u) {
+  const s = String(u == null ? "" : u).trim();
+  return SAFE_URL_RE.test(s) ? s : "";
+}
+
+export function safeEmbedUrl(u) {
+  const s = String(u == null ? "" : u).trim();
+  return SAFE_HTTP_RE.test(s) ? s : "";
+}
+
 export function fmtDur(sec) {
   if (sec == null || sec === "" || Number.isNaN(Number(sec))) return "";
   const s = Math.max(0, Math.round(Number(sec)));
@@ -221,17 +234,19 @@ export function normalizeItem(raw) {
   const tags = Array.isArray(raw.tags) ? raw.tags : [];
   const quality = String(raw.quality || "").trim();
   const title = String(raw.title || "").trim();
-  const tgUrl = raw.tg_url || raw.tg_link || "";
+  const url = safeUrl(raw.url);
+  const embed = safeEmbedUrl(raw.embed);
+  const tgUrl = safeUrl(raw.tg_url || raw.tg_link || "");
 
   const alts = Array.isArray(raw.alternatives)
     ? raw.alternatives.map((a) => ({
         source: a.source || "",
         source_name: a.source_name || getSourceLabel(a.source || ""),
-        url: a.url || "",
+        url: safeUrl(a.url),
         quality: a.quality || "",
         sub_zh: Boolean(a.sub_zh),
         duration: a.duration != null ? Number(a.duration) : null,
-        tg_link: a.tg_link || a.tg_url || "",
+        tg_link: safeUrl(a.tg_link || a.tg_url || ""),
       }))
     : [];
 
@@ -254,6 +269,8 @@ export function normalizeItem(raw) {
   return {
     ...raw,
     title,
+    url,
+    embed,
     thumb_resolved: thumb,
     preview_resolved: preview,
     media_proxy: mediaProxy,

@@ -17,6 +17,7 @@ import {
   addFav,
   fetchFavs,
   fetchSources,
+  fetchTgStatus,
   openExternal,
   removeFav,
   startSearchRequest,
@@ -444,6 +445,7 @@ function runSearch(reset = true) {
   S.streaming = S.view !== "offline";
   const reqId = S.reqId;
   const pageNum = S.page;
+  const prevSize = S.items.size;
 
   const videoGrid = $("videoGrid");
   const tgWrap = $("tgListWrap");
@@ -541,17 +543,16 @@ function runSearch(reset = true) {
             }
             renderAllCurrentItems();
           } else {
-            let added = 0;
-            const prevSize = S.items.size;
             appendStreamedItems(finalItems);
-            added = S.items.size - prevSize;
-            if (added === 0) S.done = true;
+            if (S.items.size - prevSize === 0) S.done = true;
           }
           if (!finalItems.length) S.done = true;
         } else {
+          if (pageNum > 1 && S.items.size - prevSize === 0) S.done = true;
           renderAllCurrentItems();
         }
       } else {
+        if (pageNum > 1 && S.items.size - prevSize === 0) S.done = true;
         renderAllCurrentItems();
       }
 
@@ -849,6 +850,16 @@ async function bootstrap() {
     S.sourceMap = new Map(S.allSources.map((s) => [s.name, s]));
     S.categories = d.categories || [];
     updateTgUI(d.tg || {});
+    // Non-blocking background refresh of live TG login status (sources returns cached status)
+    fetchTgStatus()
+      .then((tg) => {
+        if (tg && typeof tg === "object") {
+          updateTgUI(tg);
+          if (S.view === "welcome") renderWelcomeCanvas(welcomeHooks);
+          if (isSourcePopoverOpen()) renderSourcePopover();
+        }
+      })
+      .catch(() => {});
   } catch {
     showToast("无法连接本地 Prism 服务，请确认后端已启动", "err");
   }
