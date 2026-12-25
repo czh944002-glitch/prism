@@ -40,9 +40,14 @@ sys.dont_write_bytecode = True
 # --------------------------------------------------------------------------- #
 MODELS_DIR = Path(r"D:\项目\prism-data\models")
 MODELS_HUB_DIR = MODELS_DIR / "hub"
+HF_MIRROR_ENDPOINT = "https://hf-mirror.com"
+MODEL_PROGRESS_INTERVAL_SEC = 1.5
+
+_USER_HF_ENDPOINT_EXPLICIT = bool(os.environ.get("HF_ENDPOINT", "").strip())
 
 os.environ["HF_HOME"] = str(MODELS_DIR)
 os.environ["HUGGINGFACE_HUB_CACHE"] = str(MODELS_HUB_DIR)
+os.environ["HF_HUB_DISABLE_XET"] = "1"
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
@@ -265,6 +270,118 @@ def is_model_cached(model_name: str) -> bool:
             for snap in snap_root.iterdir():
                 if (snap / "model.bin").is_file():
                     return True
+    return False
+
+
+def _model_cache_dirs(model_name: str) -> list[Path]:
+    """返回指定 Whisper 模型在 D:\\项目\\prism-data\\models 下可能对应的缓存目录。"""
+    dirs: list[Path] = []
+    direct = MODELS_DIR / model_name
+    if direct.is_dir():
+        dirs.append(direct)
+    repo_id = _model_repo_id(model_name)
+    folder = f"models--{repo_id.replace('/', '--')}"
+    for base in (MODELS_DIR, MODELS_HUB_DIR):
+        cand = base / folder
+        if cand.is_dir() and cand not in dirs:
+            dirs.append(cand)
+    return dirs
+
+
+def _model_downloaded_bytes(model_name: str) -> int:
+    """统计指定模型缓存目录（含 blobs/*.incomplete）已落盘总字节数，跳过符号链接并去重硬链接。"""
+    total = 0
+    seen_inodes: set[tuple[int, int]] = set()
+    stack = list(_model_cache_dirs(model_name))
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            st = entry.stat(follow_symlinks=False)
+                            if st.st_ino:
+                                key = (st.st_dev, st.st_ino)
+                                if key in seen_inodes:
+                                    continue
+                                seen_inodes.add(key)
+                            total += int(st.st_size)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _apply_hf_endpoint(endpoint: str) -> None:
+    """切换 HF_ENDPOINT 并同步刷新已导入的 huggingface_hub.constants。"""
+    ep = endpoint.rstrip("/")
+    os.environ["HF_ENDPOINT"] = ep
+    try:
+        import huggingface_hub.constants as hf_constants
+
+        hf_constants.ENDPOINT = ep
+        hf_constants.HUGGINGFACE_CO_URL_TEMPLATE = ep + "/{repo_id}/resolve/{revision}/{filename}"
+        if hasattr(hf_constants, "HF_URL_HOSTS"):
+            host = urllib.parse.urlsplit(ep).hostname
+            if host and host not in hf_constants.HF_URL_HOSTS:
+                hf_constants.HF_URL_HOSTS = frozenset((*hf_constants.HF_URL_HOSTS, host))
+    except Exception:
+        pass
+
+
+_NETWORK_ERR_KEYWORDS = (
+    "timeout",
+    "timed out",
+    "connection",
+    "network",
+    "ssl",
+    "tls",
+    "unexpected eof",
+    "ssleoferror",
+    "reset",
+    "refused",
+    "unreachable",
+    "dns",
+    "name or service",
+    "getaddrinfo",
+    "remoteprotocolerror",
+    "readerror",
+    "connecterror",
+    "httpstatuserror",
+    "hfhubhttperror",
+    "transport",
+    "localentrynotfound",
+    "502",
+    "503",
+    "504",
+    "429",
+)
+
+
+def _is_network_error(exc: Exception) -> bool:
+    """判断模型加载异常是否属于网络/超时/远端连接失败。"""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (TimeoutError, ConnectionError, urllib.error.URLError)):
+            return True
+        cls_name = type(cur).__name__.lower()
+        if isinstance(cur, OSError) and not isinstance(cur, (FileNotFoundError, PermissionError, IsADirectoryError)):
+            if any(k in cls_name for k in ("gaierror", "ssl", "timeout", "connect")):
+                return True
+        if any(k in cls_name for k in _NETWORK_ERR_KEYWORDS):
+            return True
+        msg = str(cur).lower()
+        if any(k in msg for k in _NETWORK_ERR_KEYWORDS):
+            return True
+        cur = cur.__cause__ or cur.__context__
     return False
 
 
@@ -890,12 +1007,46 @@ class SubtitleEngine:
             return "cpu"
         return "cuda" if _check_cuda_available() else "cpu"
 
+    def _start_download_monitor(
+        self,
+        model_name: str,
+        emit_status: Callable[[str, str, str], None],
+        device: str,
+        stop_event: threading.Event | None = None,
+    ) -> tuple[threading.Event, threading.Thread]:
+        """启动后台守护线程，周期性监视模型目录字节数并通过 emit_status 推送下载进度。"""
+        monitor_stop = threading.Event()
+
+        def _monitor() -> None:
+            last_mb: int | None = None
+            while not monitor_stop.wait(MODEL_PROGRESS_INTERVAL_SEC):
+                if stop_event is not None and stop_event.is_set():
+                    break
+                total_bytes = _model_downloaded_bytes(model_name)
+                if total_bytes <= 0:
+                    continue
+                mb = total_bytes // (1024 * 1024)
+                if mb != last_mb:
+                    last_mb = mb
+                    emit_status(
+                        "downloading_model",
+                        f"正在下载语音模型 ({model_name})：{mb} MB...",
+                        device,
+                    )
+
+        t = threading.Thread(target=_monitor, name="prism-model-progress", daemon=True)
+        t.start()
+        return monitor_stop, t
+
     def ensure_model(
         self,
         model_name: str,
         emit_status: Callable[[str, str, str], None] | None = None,
+        *,
+        stop_event: threading.Event | None = None,
+        emit_initial: bool = True,
     ) -> tuple[Any, str]:
-        """单例懒加载 WhisperModel；GPU 优先，失败自动回退 CPU。"""
+        """单例懒加载 WhisperModel；GPU 优先，失败自动回退 CPU，下载失败自动切镜像重试一次。"""
         with self._model_lock:
             if self._model is not None and self._model_name == model_name:
                 return self._model, self._device
@@ -905,48 +1056,83 @@ class SubtitleEngine:
             _register_cuda_dll_dirs()
 
             cached = is_model_cached(model_name)
-            if emit_status:
+            cur_device = self.current_device()
+            if emit_status and emit_initial:
                 if cached:
-                    emit_status("loading_model", f"正在加载本地语音模型 ({model_name})...", self.current_device())
+                    emit_status("loading_model", f"正在加载本地语音模型 ({model_name})...", cur_device)
                 else:
                     emit_status(
                         "downloading_model",
                         f"首次使用，正在下载语音模型 ({model_name}) 到 D:\\项目\\prism-data\\models...",
-                        self.current_device(),
+                        cur_device,
                     )
 
-            from faster_whisper import WhisperModel
+            monitor_stop: threading.Event | None = None
+            monitor_thread: threading.Thread | None = None
+            if emit_status and not cached:
+                monitor_stop, monitor_thread = self._start_download_monitor(
+                    model_name, emit_status, cur_device, stop_event=stop_event
+                )
 
-            # 释放旧模型显存/内存
-            if self._model is not None:
-                self._model = None
-                self._model_name = ""
+            try:
+                from faster_whisper import WhisperModel
 
-            attempts: list[tuple[str, str]] = []
-            if not self._cuda_failed and _check_cuda_available():
-                attempts.extend([("cuda", "int8_float16"), ("cuda", "float16")])
-            attempts.append(("cpu", "int8"))
+                # 释放旧模型显存/内存
+                if self._model is not None:
+                    self._model = None
+                    self._model_name = ""
 
-            last_exc: Exception | None = None
-            for device, compute_type in attempts:
-                try:
-                    mdl = WhisperModel(
-                        model_name,
-                        device=device,
-                        compute_type=compute_type,
-                        download_root=str(MODELS_DIR),
-                    )
-                    self._model = mdl
-                    self._model_name = model_name
-                    self._device = device
-                    self._compute_type = compute_type
-                    return mdl, device
-                except Exception as exc:
-                    last_exc = exc
-                    if device == "cuda":
-                        self._cuda_failed = True
-                        continue
-            raise RuntimeError(f"语音模型加载失败: {last_exc}")
+                attempts: list[tuple[str, str]] = []
+                if not self._cuda_failed and _check_cuda_available():
+                    attempts.extend([("cuda", "int8_float16"), ("cuda", "float16")])
+                attempts.append(("cpu", "int8"))
+
+                last_exc: Exception | None = None
+                mirror_retried = False
+                for device, compute_type in attempts:
+                    while True:
+                        try:
+                            mdl = WhisperModel(
+                                model_name,
+                                device=device,
+                                compute_type=compute_type,
+                                download_root=str(MODELS_DIR),
+                            )
+                            self._model = mdl
+                            self._model_name = model_name
+                            self._device = device
+                            self._compute_type = compute_type
+                            return mdl, device
+                        except Exception as exc:
+                            last_exc = exc
+                            can_retry_mirror = (
+                                not mirror_retried
+                                and not _USER_HF_ENDPOINT_EXPLICIT
+                                and not os.environ.get("HF_ENDPOINT", "").strip()
+                                and not is_model_cached(model_name)
+                                and _is_network_error(exc)
+                            )
+                            if can_retry_mirror:
+                                mirror_retried = True
+                                _apply_hf_endpoint(HF_MIRROR_ENDPOINT)
+                                if emit_status:
+                                    emit_status(
+                                        "downloading_model",
+                                        f"默认源连接失败，正在切换镜像 ({HF_MIRROR_ENDPOINT}) 重试下载 ({model_name})...",
+                                        device,
+                                    )
+                                continue
+                            if not is_model_cached(model_name) and _is_network_error(exc):
+                                raise RuntimeError(f"语音模型下载失败: {exc}") from exc
+                            if device == "cuda":
+                                self._cuda_failed = True
+                            break
+                raise RuntimeError(f"语音模型加载失败: {last_exc}")
+            finally:
+                if monitor_stop is not None:
+                    monitor_stop.set()
+                if monitor_thread is not None:
+                    monitor_thread.join(timeout=2.0)
 
     def get_status(self, cfg: dict) -> dict:
         ffmpeg_ok = bool(find_ffmpeg())
@@ -1143,9 +1329,8 @@ class SubtitleEngine:
             if cached_resume > resume_sec + 0.5:
                 resume_sec = cached_resume
 
-        # 2) 单例懒加载 WhisperModel
+        # 2) 单例懒加载 WhisperModel（下载期间后台监视目录字节数并通过 SSE status 实时推送）
         try:
-            # 若未加载则先向客户端发出加载/下载提示，再加载
             if self._model is None or self._model_name != whisper_model_name:
                 cached_mdl = is_model_cached(whisper_model_name)
                 yield "status", {
@@ -1158,7 +1343,67 @@ class SubtitleEngine:
                     "device": self.current_device(),
                     "translator": initial_translator,
                 }
-            model, device = self.ensure_model(whisper_model_name)
+                status_queue: queue.Queue[tuple[str, dict] | None] = queue.Queue(maxsize=64)
+                load_result: dict[str, Any] = {}
+
+                def _emit_model_status(stage: str, message: str, dev: str) -> None:
+                    try:
+                        status_queue.put_nowait((
+                            "status",
+                            {
+                                "stage": stage,
+                                "message": message,
+                                "device": dev,
+                                "translator": initial_translator,
+                            },
+                        ))
+                    except queue.Full:
+                        pass
+
+                def _load_worker() -> None:
+                    try:
+                        load_result["value"] = self.ensure_model(
+                            whisper_model_name,
+                            emit_status=_emit_model_status,
+                            stop_event=stop,
+                            emit_initial=False,
+                        )
+                    except Exception as exc:
+                        load_result["error"] = exc
+                    finally:
+                        while True:
+                            try:
+                                status_queue.put(None, timeout=0.2)
+                                break
+                            except queue.Full:
+                                if stop.is_set():
+                                    break
+
+                loader_thread = threading.Thread(
+                    target=_load_worker,
+                    name="prism-model-loader",
+                    daemon=True,
+                )
+                loader_thread.start()
+                finished = False
+                while not stop.is_set():
+                    try:
+                        item = status_queue.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    if item is None:
+                        finished = True
+                        break
+                    yield item
+                if stop.is_set():
+                    return
+                if finished:
+                    loader_thread.join(timeout=1.0)
+                if "error" in load_result:
+                    raise load_result["error"]
+                model, device = load_result["value"]
+            else:
+                model, device = self.ensure_model(whisper_model_name)
         except Exception as exc:
             yield "error", {"message": str(exc), "code": "MODEL_LOAD_FAILED"}
             return
