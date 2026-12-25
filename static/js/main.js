@@ -219,6 +219,8 @@ function showWelcomeView() {
   updateIntentPill(null, null);
   updateOfflineBtn();
   updateStreamMeta();
+  resetPaginationGuards();
+  renderFooter();
   renderWelcomeCanvas(welcomeHooks);
 
   try {
@@ -416,9 +418,176 @@ function appendStreamedItems(newItems) {
   }
 }
 
-function updateFooterText(text) {
-  const el = $("streamFooterText");
-  if (el) el.textContent = text || "";
+const LOAD_MORE_MARGIN_PX = 600;
+const SCROLL_THROTTLE_MS = 120;
+const MAX_AUTO_FILL_PAGES = 1;
+
+const pagination = {
+  loadMoreError: false,
+  loadMoreErrorMsg: "",
+  pendingLoadWhileBusy: false,
+  autoFilledPages: 0,
+  lastTriggerAt: 0,
+  lastScrollY: 0,
+  scrollTimer: null,
+  lastThrottleAt: 0,
+};
+
+function resetPaginationGuards() {
+  pagination.loadMoreError = false;
+  pagination.loadMoreErrorMsg = "";
+  pagination.pendingLoadWhileBusy = false;
+  pagination.autoFilledPages = 0;
+  pagination.lastTriggerAt = 0;
+  pagination.lastScrollY = window.scrollY || 0;
+  if (pagination.scrollTimer) {
+    clearTimeout(pagination.scrollTimer);
+    pagination.scrollTimer = null;
+  }
+}
+
+function getSentinelRect() {
+  const sentinel = $("sentinel");
+  const resultsView = $("resultsView");
+  if (!sentinel || !resultsView || resultsView.classList.contains("hidden")) return null;
+  return sentinel.getBoundingClientRect();
+}
+
+function isSentinelNearViewport(marginPx = LOAD_MORE_MARGIN_PX) {
+  const rect = getSentinelRect();
+  if (!rect) return false;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  return rect.top <= vh + marginPx;
+}
+
+function isViewportUnderfilled() {
+  const docEl = document.documentElement;
+  const vh = window.innerHeight || docEl.clientHeight || 0;
+  const sh = Math.max(docEl.scrollHeight || 0, document.body?.scrollHeight || 0);
+  return sh <= vh + 120;
+}
+
+function renderFooter() {
+  const btn = $("loadMoreBtn");
+  const textEl = $("streamFooterText");
+  if (!btn || !textEl) return;
+
+  if (S.view === "welcome") {
+    btn.hidden = true;
+    btn.disabled = false;
+    btn.className = "stream-load-more";
+    btn.innerHTML = "";
+    textEl.innerHTML = "";
+    return;
+  }
+
+  if (S.loading) {
+    const pageNum = S.page || 1;
+    if (pageNum === 1) {
+      btn.hidden = true;
+      btn.disabled = false;
+      btn.className = "stream-load-more";
+      btn.innerHTML = "";
+      textEl.innerHTML = `<span class="stream-spinner" aria-hidden="true"></span><span>正在并发检索 ${S.selectedSources.size} 个源…</span>`;
+    } else {
+      btn.hidden = false;
+      btn.disabled = true;
+      btn.className = "stream-load-more is-loading";
+      btn.innerHTML = `<span class="stream-spinner" aria-hidden="true"></span><span>正在加载第 ${pageNum} 页…</span>`;
+      textEl.innerHTML = "";
+    }
+    return;
+  }
+
+  if (S.items.size === 0) {
+    btn.hidden = true;
+    btn.disabled = false;
+    btn.className = "stream-load-more";
+    btn.innerHTML = "";
+    textEl.innerHTML = "";
+    return;
+  }
+
+  const errCount = [...S.sourceStats.values()].filter((x) => x && x.error).length;
+  if (S.done) {
+    btn.hidden = true;
+    btn.disabled = false;
+    btn.className = "stream-load-more";
+    btn.innerHTML = "";
+    textEl.textContent =
+      `已展示全部 ${S.items.size} 条结果` +
+      (errCount ? `（${errCount} 个源超时或异常，可在来源筛选查看）` : "");
+    return;
+  }
+
+  const nextPage = S.page || 2;
+  if (pagination.loadMoreError) {
+    btn.hidden = false;
+    btn.disabled = false;
+    btn.className = "stream-load-more is-error";
+    btn.innerHTML = `${icon("refresh", "icon icon-sm")}<span>第 ${nextPage} 页加载失败 · 点击重试</span>`;
+    textEl.textContent = pagination.loadMoreErrorMsg
+      ? `${pagination.loadMoreErrorMsg}，已保留当前 ${S.items.size} 条结果`
+      : `已保留当前 ${S.items.size} 条结果`;
+    return;
+  }
+
+  btn.hidden = false;
+  btn.disabled = false;
+  btn.className = "stream-load-more";
+  btn.innerHTML = `<span>向下滚动自动加载更多 · 点击立即加载第 ${nextPage} 页</span>${icon("chevronDown", "icon icon-sm")}`;
+  textEl.textContent = "";
+}
+
+function maybeLoadMore(reason = "scroll") {
+  if (S.view !== "search" || S.loading || S.streaming || S.done) return false;
+  if (S.items.size === 0 || S.selectedSources.size === 0) return false;
+  if (pagination.loadMoreError) return false;
+  if (document.body.classList.contains("no-scroll")) return false;
+  if (!isSentinelNearViewport(LOAD_MORE_MARGIN_PX)) return false;
+
+  const now = Date.now();
+  if (now - pagination.lastTriggerAt < 250) return false;
+
+  if (reason === "post-done") {
+    if (pagination.pendingLoadWhileBusy) {
+      pagination.pendingLoadWhileBusy = false;
+    } else if (
+      isViewportUnderfilled() &&
+      pagination.autoFilledPages < MAX_AUTO_FILL_PAGES
+    ) {
+      pagination.autoFilledPages++;
+    } else {
+      return false;
+    }
+  } else {
+    pagination.pendingLoadWhileBusy = false;
+  }
+
+  pagination.lastTriggerAt = now;
+  runSearch(false);
+  return true;
+}
+
+function scheduleThrottledLoadMore(reason = "scroll") {
+  const now = Date.now();
+  const elapsed = now - pagination.lastThrottleAt;
+  if (elapsed >= SCROLL_THROTTLE_MS) {
+    pagination.lastThrottleAt = now;
+    if (pagination.scrollTimer) {
+      clearTimeout(pagination.scrollTimer);
+      pagination.scrollTimer = null;
+    }
+    maybeLoadMore(reason);
+    return;
+  }
+  if (!pagination.scrollTimer) {
+    pagination.scrollTimer = setTimeout(() => {
+      pagination.scrollTimer = null;
+      pagination.lastThrottleAt = Date.now();
+      maybeLoadMore(reason);
+    }, Math.max(16, SCROLL_THROTTLE_MS - elapsed));
+  }
 }
 
 // ---------------- Search & Streaming Orchestration ----------------
@@ -449,6 +618,10 @@ function runSearch(reset = true) {
     S.reqId++;
     S.loading = false;
     S.streaming = false;
+    resetPaginationGuards();
+  } else {
+    pagination.loadMoreError = false;
+    pagination.loadMoreErrorMsg = "";
   }
 
   if (S.loading || S.done) return;
@@ -456,6 +629,7 @@ function runSearch(reset = true) {
   if (S.selectedSources.size === 0 && S.view !== "offline") {
     showResultsView();
     renderAllCurrentItems();
+    renderFooter();
     return;
   }
 
@@ -477,7 +651,7 @@ function runSearch(reset = true) {
   }
 
   updateStreamMeta();
-  updateFooterText(pageNum === 1 ? `正在并发检索 ${S.selectedSources.size} 个源…` : `加载第 ${pageNum} 页…`);
+  renderFooter();
 
   const opts = {
     q: S.q,
@@ -580,16 +754,16 @@ function runSearch(reset = true) {
 
       if (isSourcePopoverOpen()) renderSourcePopover();
       updateStreamMeta();
+      renderFooter();
 
-      const errCount = [...S.sourceStats.values()].filter((x) => x && x.error).length;
-      if (S.items.size > 0) {
-        updateFooterText(
-          S.done
-            ? `已展示全部 ${S.items.size} 条结果` + (errCount ? `（${errCount} 个源超时或异常，可在来源筛选查看）` : "")
-            : "向下滚动自动加载更多"
-        );
+      const addedCount = S.items.size - prevSize;
+      if (S.view === "search" && !S.done && S.items.size > 0 && addedCount > 0) {
+        requestAnimationFrame(() => {
+          if (reqId !== S.reqId || S.loading || S.streaming || S.done) return;
+          maybeLoadMore("post-done");
+        });
       } else {
-        updateFooterText("");
+        pagination.pendingLoadWhileBusy = false;
       }
     },
 
@@ -601,9 +775,16 @@ function runSearch(reset = true) {
         videoGrid.innerHTML = "";
         delete videoGrid.dataset.skeleton;
       }
+      if (pageNum > 1 && S.items.size > 0) {
+        pagination.loadMoreError = true;
+        pagination.loadMoreErrorMsg = err?.message || "网络异常";
+        updateStreamMeta();
+        renderFooter();
+        return;
+      }
       renderEmptyState("检索连接失败", `无法获取搜索结果：${err?.message || "请确认本地 Prism 服务正在运行"}`, true);
       updateStreamMeta();
-      updateFooterText("");
+      renderFooter();
     },
   });
 }
@@ -970,28 +1151,77 @@ async function bootstrap() {
     if (S.view !== "welcome") renderAllCurrentItems();
   });
 
-  // Infinite Scroll Sentinel
+  // Interactive Load More Button & Triple-Trigger Infinite Scroll
+  $("loadMoreBtn")?.addEventListener("click", () => {
+    if (S.view !== "search" || S.loading || S.streaming || S.done) return;
+    pagination.pendingLoadWhileBusy = false;
+    pagination.loadMoreError = false;
+    pagination.loadMoreErrorMsg = "";
+    pagination.lastTriggerAt = Date.now();
+    runSearch(false);
+  });
+
   const sentinel = $("sentinel");
   if (sentinel && "IntersectionObserver" in window) {
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (
-            entry.isIntersecting &&
-            S.view === "search" &&
-            !S.loading &&
-            !S.streaming &&
-            !S.done &&
-            S.items.size > 0
-          ) {
-            runSearch(false);
+          if (entry.isIntersecting) {
+            maybeLoadMore("observer");
           }
         }
       },
-      { rootMargin: "720px 0px" }
+      { rootMargin: `${LOAD_MORE_MARGIN_PX}px 0px` }
     );
     io.observe(sentinel);
   }
+
+  // Fallback triggers bound to the real viewport scroll container (window / document.scrollingElement)
+  window.addEventListener(
+    "scroll",
+    () => {
+      const y = window.scrollY || document.documentElement.scrollTop || 0;
+      const scrolledDown = y > pagination.lastScrollY + 4;
+      pagination.lastScrollY = y;
+      if (
+        scrolledDown &&
+        S.view === "search" &&
+        S.items.size > 0 &&
+        !S.done &&
+        (S.loading || S.streaming) &&
+        isSentinelNearViewport(LOAD_MORE_MARGIN_PX)
+      ) {
+        pagination.pendingLoadWhileBusy = true;
+      }
+      scheduleThrottledLoadMore("scroll");
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    "resize",
+    () => {
+      scheduleThrottledLoadMore("resize");
+    },
+    { passive: true }
+  );
+
+  // Also respond when user wheels down on short/non-scrollable pages
+  window.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.deltaY > 0 && S.view === "search" && S.items.size > 0 && !S.done) {
+        if (S.loading || S.streaming) {
+          if (isSentinelNearViewport(LOAD_MORE_MARGIN_PX)) {
+            pagination.pendingLoadWhileBusy = true;
+          }
+        } else {
+          scheduleThrottledLoadMore("wheel");
+        }
+      }
+    },
+    { passive: true }
+  );
 
   // Global keyboard shortcuts (Ctrl+K / / / Esc)
   document.addEventListener("keydown", (e) => {
