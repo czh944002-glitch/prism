@@ -23,10 +23,12 @@ import {
   startSearchRequest,
 } from "./api.js";
 import {
+  cancelPendingCardSubtitles,
   cleanupAllCardPreviews,
   createTgRowCard,
   createVideoCard,
   renderShimmerSkeletons,
+  scheduleCardSubtitleBatch,
   syncCardFavState,
 } from "./cards.js";
 import {
@@ -55,6 +57,7 @@ import {
 import {
   initPlayer,
   isPlayerOpen,
+  onSubtitleConfigSaved,
   openPlayer,
   syncPlayerFavState,
 } from "./player.js";
@@ -200,6 +203,7 @@ function updateTgToolbarVisibility() {
 
 function showWelcomeView() {
   abortActiveSearch();
+  cancelPendingCardSubtitles();
   cleanupAllCardPreviews();
   S.view = "welcome";
   S.loading = false;
@@ -299,6 +303,7 @@ function renderAllCurrentItems() {
 
   const videoFrag = document.createDocumentFragment();
   const tgFrag = document.createDocumentFragment();
+  const visibleVideoItems = [];
   let videoCount = 0;
   let tgCount = 0;
 
@@ -310,12 +315,16 @@ function renderAllCurrentItems() {
       tgCount++;
     } else {
       videoFrag.appendChild(createVideoCard(it, cardHooks));
+      visibleVideoItems.push(it);
       videoCount++;
     }
   }
 
   videoGrid.style.display = videoCount > 0 ? "" : "none";
   videoGrid.appendChild(videoFrag);
+  if (visibleVideoItems.length > 0) {
+    scheduleCardSubtitleBatch(visibleVideoItems);
+  }
 
   tgWrap.style.display = tgCount > 0 ? "" : "none";
   if (tgSecHead) {
@@ -360,6 +369,7 @@ function appendStreamedItems(newItems) {
 
   const videoFrag = document.createDocumentFragment();
   const tgFrag = document.createDocumentFragment();
+  const addedVideoItems = [];
   let addedVideo = 0;
   let addedTg = 0;
 
@@ -383,6 +393,7 @@ function appendStreamedItems(newItems) {
       addedTg++;
     } else {
       videoFrag.appendChild(createVideoCard(it, cardHooks));
+      addedVideoItems.push(it);
       addedVideo++;
     }
   }
@@ -390,6 +401,7 @@ function appendStreamedItems(newItems) {
   if (addedVideo > 0) {
     videoGrid.style.display = "";
     videoGrid.appendChild(videoFrag);
+    scheduleCardSubtitleBatch(addedVideoItems);
   }
   if (addedTg > 0) {
     tgWrap.style.display = "";
@@ -416,6 +428,7 @@ function runSearch(reset = true) {
 
   if (reset) {
     abortActiveSearch();
+    cancelPendingCardSubtitles();
     cleanupAllCardPreviews();
     S.page = 1;
     S.done = false;
@@ -838,6 +851,7 @@ async function bootstrap() {
     onToggleFav: (it) => handleToggleFav(it),
     onToast: (msg, kind) => showToast(msg, kind),
     onBeforeOpen: () => cleanupAllCardPreviews(),
+    onOpenSubtitleSettings: () => openCfgModal({ focusSubtitles: true }),
   });
 
   initSourcePopover({
@@ -854,6 +868,7 @@ async function bootstrap() {
   initModals({
     onSearchQuery: (q) => submitSearch(q),
     onToast: (msg, kind) => showToast(msg, kind),
+    onSubtitleConfigSaved: (cfg) => onSubtitleConfigSaved(cfg),
   });
 
   // Load backend sources + favorites
@@ -980,9 +995,9 @@ async function bootstrap() {
 
   // Global keyboard shortcuts (Ctrl+K / / / Esc)
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && closeTopModal()) return;
     if (isPlayerOpen()) return;
     if (e.key === "Escape") {
-      if (closeTopModal()) return;
       if (isDrawerOpen()) {
         closeAllDrawers();
         return;

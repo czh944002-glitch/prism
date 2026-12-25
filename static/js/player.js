@@ -2,11 +2,35 @@
 
 import { icon } from "./icons.js";
 import { S, esc, safeEmbedUrl, safeUrl } from "./state.js";
-import { openExternal, resolveVideo } from "./api.js";
+import { buildSubtitleStreamUrl, openExternal, resolveVideo } from "./api.js";
 
 const VOL_KEY = "prism_player_vol";
 const MUTED_KEY = "prism_player_muted";
 const RATE_KEY = "prism_player_rate";
+const SUB_MODE_KEY = "prism_sub_mode";
+const SUB_LAST_ON_KEY = "prism_sub_last_on_mode";
+const SUB_LANG_KEY = "prism_sub_lang";
+const SUB_SIZE_KEY = "prism_sub_size";
+
+const SUB_MODES = [
+  { value: "off", label: "关闭" },
+  { value: "zh", label: "中文字幕" },
+  { value: "bilingual", label: "双语 (原+中)" },
+];
+const SUB_LANGS = [
+  { value: "auto", label: "自动" },
+  { value: "ja", label: "日语" },
+  { value: "en", label: "英语" },
+  { value: "ko", label: "韩语" },
+];
+const SUB_SIZES = [
+  { value: "sm", label: "小" },
+  { value: "md", label: "中" },
+  { value: "lg", label: "大" },
+];
+const JAV_SOURCE_RE = /missav|javgg|javhd|netflav/i;
+const SUB_SEEK_DEBOUNCE_MS = 450;
+const SUB_CUE_TOLERANCE_SEC = 0.35;
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 const AUTO_HIDE_MS = 3000;
@@ -84,6 +108,73 @@ function saveRate(r) {
   } catch {}
 }
 
+function loadSubMode() {
+  try {
+    const v = localStorage.getItem(SUB_MODE_KEY);
+    return v === "zh" || v === "bilingual" || v === "off" ? v : "off";
+  } catch {
+    return "off";
+  }
+}
+
+function saveSubMode(mode) {
+  try {
+    localStorage.setItem(SUB_MODE_KEY, mode);
+    if (mode === "zh" || mode === "bilingual") {
+      localStorage.setItem(SUB_LAST_ON_KEY, mode);
+    }
+  } catch {}
+}
+
+function loadSubLastOnMode() {
+  try {
+    const v = localStorage.getItem(SUB_LAST_ON_KEY);
+    return v === "bilingual" ? "bilingual" : "zh";
+  } catch {
+    return "zh";
+  }
+}
+
+function loadSubLang() {
+  try {
+    const v = localStorage.getItem(SUB_LANG_KEY);
+    return v === "ja" || v === "en" || v === "ko" || v === "auto" ? v : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function saveSubLang(lang) {
+  try {
+    localStorage.setItem(SUB_LANG_KEY, lang);
+  } catch {}
+}
+
+function loadSubSize() {
+  try {
+    const v = localStorage.getItem(SUB_SIZE_KEY);
+    return v === "sm" || v === "md" || v === "lg" ? v : "md";
+  } catch {
+    return "md";
+  }
+}
+
+function saveSubSize(sz) {
+  try {
+    localStorage.setItem(SUB_SIZE_KEY, sz);
+  } catch {}
+}
+
+function formatTranslatorLabel(name) {
+  const s = String(name || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s.includes("deepseek")) return "DeepSeek";
+  if (s.includes("ollama")) return "本地 Ollama";
+  if (s.includes("openai")) return "AI 翻译";
+  if (s.includes("gtx") || s.includes("google") || s.includes("free")) return "免费翻译";
+  return String(name);
+}
+
 function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "00:00";
   const s = Math.floor(sec);
@@ -141,7 +232,27 @@ let isErrorState = false;
 let isClickPlayState = false;
 let isScrubbing = false;
 let hoverControls = false;
-let openPopup = null; // "quality" | "speed" | "source" | null
+let openPopup = null; // "sub" | "quality" | "speed" | "source" | null
+
+const sub = {
+  mode: loadSubMode(),
+  lastOnMode: loadSubLastOnMode(),
+  lang: loadSubLang(),
+  size: loadSubSize(),
+  es: null,
+  streamSeq: 0,
+  cues: [],
+  minCachedTime: Infinity,
+  maxCachedTime: -Infinity,
+  anchorTime: 0,
+  seekTimer: null,
+  statusTimer: null,
+  hasReceivedCue: false,
+  translatorName: "",
+  deviceName: "",
+  eof: false,
+  lastRenderedKey: "",
+};
 
 let volume = loadSavedVol();
 let muted = loadSavedMuted();
@@ -179,6 +290,13 @@ function cacheDom() {
     "cpVideo",
     "cpEmbedHost",
     "cpBoostPill",
+    "cpSubStatus",
+    "cpSubStatusDot",
+    "cpSubStatusText",
+    "cpSubLayer",
+    "cpSubBox",
+    "cpSubZh",
+    "cpSubOrig",
     "cpCenterHud",
     "cpClickPlay",
     "cpLoading",
@@ -200,6 +318,11 @@ function cacheDom() {
     "cpMuteBtn",
     "cpVolSlider",
     "cpTimeDisplay",
+    "cpSubWrap",
+    "cpSubBtn",
+    "cpSubDot",
+    "cpSubBtnText",
+    "cpSubMenu",
     "cpQualityWrap",
     "cpQualityBtn",
     "cpQualityMenu",
@@ -229,6 +352,8 @@ export function initPlayer(hooks) {
 
   renderStaticControlIcons();
   renderSpeedMenu();
+  applySubtitleSizeClass();
+  updateSubtitleUI();
   bindEvents();
 }
 
@@ -272,6 +397,8 @@ export function openPlayer(item, startSource = 0) {
 
   renderTopBarForCurrentSource();
   syncPlayerFavState(item.uid, S.favs.has(item.uid));
+  applySubtitleSizeClass();
+  updateSubtitleUI();
   updatePipAvailability();
   updateFullscreenButton();
   wakeControls();
@@ -308,6 +435,22 @@ export function syncPlayerFavState(uid, isFav) {
   dom.cpFavBtn.classList.toggle("is-fav", isFav);
   dom.cpFavBtn.title = isFav ? "取消收藏" : "加入收藏";
   dom.cpFavBtn.innerHTML = icon(isFav ? "starFilled" : "star", "icon icon-sm");
+}
+
+export function onSubtitleConfigSaved(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
+  if (
+    cfg.subtitle_source_lang &&
+    ["auto", "ja", "en", "ko"].includes(cfg.subtitle_source_lang) &&
+    sub.lang === "auto"
+  ) {
+    sub.lang = cfg.subtitle_source_lang;
+    saveSubLang(sub.lang);
+  }
+  updateSubtitleUI();
+  if (isOpen && !isEmbedMode && sub.mode !== "off" && extractStreamSid()) {
+    startSubtitleStream(dom.cpVideo?.currentTime || 0);
+  }
 }
 
 // ---------------- Source Candidates ----------------
@@ -420,6 +563,7 @@ function clearPendingMeta() {
 
 function teardownPlayback() {
   abortActiveResolve();
+  stopSubtitleStream(true);
   cancelRightHold();
   clearPendingMeta();
   clearTimeout(hideControlsTimer);
@@ -533,7 +677,11 @@ async function startResolveForActiveSource() {
       Number.isInteger(defIdx) && defIdx >= 0 && defIdx < qualities.length ? defIdx : 0;
 
     renderTopBarBadges();
+    updateSubtitleUI();
     loadQualityEntry(activeQualityIdx, null);
+    if (sub.mode !== "off") {
+      startSubtitleStream(0);
+    }
   } catch (err) {
     if (err && err.name === "AbortError") return;
     if (mySeq !== resolveSeq || !isOpen) return;
@@ -761,6 +909,7 @@ function enterEmbedFallback(embedUrl) {
   const clean = safeEmbedUrl(embedUrl);
   if (!clean || !dom.cpEmbedHost) return;
 
+  stopSubtitleStream(true);
   clearPendingMeta();
   destroyHls();
   cancelRightHold();
@@ -784,6 +933,534 @@ function enterEmbedFallback(embedUrl) {
   dom.cpEmbedHost.hidden = false;
   dom.cpEmbedHost.innerHTML = `<iframe src="${esc(clean)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe>`;
   renderTopBarBadges();
+  updateSubtitleUI();
+}
+
+// ---------------- Real-Time Subtitles Engine (SSE + Cue Sync + Seek Re-Anchor) ----------------
+
+function isJavVideo(item, cand) {
+  if (!item && !cand) return false;
+  if (item?.category === "jav") return true;
+  const hay = `${cand?.source || ""} ${item?.source || ""} ${cand?.url || ""} ${item?.url || ""}`;
+  return JAV_SOURCE_RE.test(hay);
+}
+
+function getEffectiveSubLang() {
+  if (sub.lang !== "auto") return sub.lang;
+  return isJavVideo(currentItem, getActiveCandidate()) ? "ja" : "auto";
+}
+
+function extractStreamSid() {
+  if (resolvedData && resolvedData.sid) {
+    return String(resolvedData.sid).trim();
+  }
+  const candidates = [
+    resolvedData?.proxy_url,
+    qualities[activeQualityIdx]?.url,
+    qualities[0]?.url,
+  ];
+  for (const raw of candidates) {
+    if (!raw || typeof raw !== "string") continue;
+    try {
+      const u = new URL(raw, location.origin);
+      const sid = u.searchParams.get("sid");
+      if (sid) return sid.trim();
+    } catch {}
+  }
+  return "";
+}
+
+function closeSubtitleEventSource() {
+  if (sub.es) {
+    try {
+      sub.es.close();
+    } catch {}
+    sub.es = null;
+  }
+}
+
+function clearSubtitleDisplay() {
+  sub.lastRenderedKey = "";
+  if (dom.cpSubBox) dom.cpSubBox.hidden = true;
+  if (dom.cpSubZh) dom.cpSubZh.textContent = "";
+  if (dom.cpSubOrig) {
+    dom.cpSubOrig.textContent = "";
+    dom.cpSubOrig.hidden = true;
+  }
+}
+
+function hideSubtitleStatus() {
+  clearTimeout(sub.statusTimer);
+  sub.statusTimer = null;
+  if (dom.cpSubStatus) {
+    dom.cpSubStatus.hidden = true;
+    dom.cpSubStatus.classList.remove("is-error", "is-warn", "is-ready", "is-loading");
+  }
+}
+
+function showSubtitleStatus(text, kind = "loading", autoHideMs = 0) {
+  if (!dom.cpSubStatus || !dom.cpSubStatusText) return;
+  clearTimeout(sub.statusTimer);
+  sub.statusTimer = null;
+  if (!text) {
+    hideSubtitleStatus();
+    return;
+  }
+  dom.cpSubStatusText.textContent = text;
+  dom.cpSubStatus.classList.remove("is-error", "is-warn", "is-ready", "is-loading");
+  if (kind) dom.cpSubStatus.classList.add(`is-${kind}`);
+  dom.cpSubStatus.hidden = false;
+  if (autoHideMs > 0) {
+    sub.statusTimer = setTimeout(() => {
+      sub.statusTimer = null;
+      hideSubtitleStatus();
+    }, autoHideMs);
+  }
+}
+
+function stopSubtitleStream(clearDisplay = true) {
+  sub.streamSeq++;
+  if (sub.seekTimer) {
+    clearTimeout(sub.seekTimer);
+    sub.seekTimer = null;
+  }
+  closeSubtitleEventSource();
+  sub.cues = [];
+  sub.minCachedTime = Infinity;
+  sub.maxCachedTime = -Infinity;
+  sub.anchorTime = 0;
+  sub.hasReceivedCue = false;
+  sub.translatorName = "";
+  sub.deviceName = "";
+  sub.eof = false;
+  if (clearDisplay) {
+    clearSubtitleDisplay();
+    hideSubtitleStatus();
+  }
+}
+
+function insertSortedCue(cue) {
+  const start = Number(cue.start);
+  if (!Number.isFinite(start)) return;
+  const rawEnd = Number(cue.end);
+  const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start + 2.5;
+  const norm = {
+    id: cue.id != null ? String(cue.id) : `${start.toFixed(2)}:${end.toFixed(2)}`,
+    start,
+    end,
+    orig: String(cue.orig || "").trim(),
+    zh: String(cue.zh || "").trim(),
+    lang: String(cue.lang || ""),
+    translator: String(cue.translator || ""),
+  };
+  if (!norm.zh && !norm.orig) return;
+
+  // Update in place if same cue id already buffered
+  const existIdx = sub.cues.findIndex((c) => c.id === norm.id);
+  if (existIdx >= 0) {
+    sub.cues[existIdx] = norm;
+  } else {
+    // Insert maintaining ascending start order
+    let i = sub.cues.length;
+    while (i > 0 && sub.cues[i - 1].start > norm.start) {
+      i--;
+    }
+    sub.cues.splice(i, 0, norm);
+  }
+
+  if (start < sub.minCachedTime) sub.minCachedTime = start;
+  if (end > sub.maxCachedTime) sub.maxCachedTime = end;
+}
+
+function renderActiveSubtitleCue() {
+  if (!dom.cpSubBox || !dom.cpSubZh || !dom.cpSubOrig) return;
+  if (!isOpen || isEmbedMode || sub.mode === "off" || !dom.cpVideo) {
+    if (!dom.cpSubBox.hidden) clearSubtitleDisplay();
+    return;
+  }
+
+  const t = Number.isFinite(dom.cpVideo.currentTime) ? dom.cpVideo.currentTime : 0;
+  let strictCue = null;
+  let softCue = null;
+
+  for (let i = 0; i < sub.cues.length; i++) {
+    const c = sub.cues[i];
+    if (c.start > t + 0.05) break;
+    if (t <= c.end) {
+      strictCue = c;
+    } else if (t <= c.end + SUB_CUE_TOLERANCE_SEC) {
+      softCue = c;
+    }
+  }
+
+  const active = strictCue || softCue;
+  if (!active) {
+    if (sub.lastRenderedKey !== "") clearSubtitleDisplay();
+    return;
+  }
+
+  const zhText = active.zh || active.orig;
+  const origText =
+    sub.mode === "bilingual" && active.orig && active.orig !== zhText ? active.orig : "";
+  const renderKey = `${sub.mode}|${active.id}|${zhText}|${origText}`;
+  if (renderKey === sub.lastRenderedKey) return;
+  sub.lastRenderedKey = renderKey;
+
+  dom.cpSubZh.textContent = zhText;
+  if (origText) {
+    dom.cpSubOrig.textContent = origText;
+    dom.cpSubOrig.hidden = false;
+  } else {
+    dom.cpSubOrig.textContent = "";
+    dom.cpSubOrig.hidden = true;
+  }
+  dom.cpSubBox.hidden = false;
+}
+
+function startSubtitleStream(startSec = 0) {
+  stopSubtitleStream(false);
+  clearSubtitleDisplay();
+
+  if (!isOpen || isEmbedMode || sub.mode === "off") {
+    hideSubtitleStatus();
+    return;
+  }
+
+  const sid = extractStreamSid();
+  if (!sid) {
+    if (!isLoadingState) {
+      showSubtitleStatus("当前流暂不支持实时字幕（缺少会话 ID）", "warn", 4000);
+    }
+    return;
+  }
+
+  if (typeof EventSource === "undefined") {
+    showSubtitleStatus("当前浏览器不支持 SSE 实时字幕流", "error", 5000);
+    return;
+  }
+
+  const anchor = Math.max(0, Number(startSec) || 0);
+  const effLang = getEffectiveSubLang();
+  const mySeq = sub.streamSeq;
+
+  sub.anchorTime = anchor;
+  sub.minCachedTime = anchor;
+  sub.maxCachedTime = anchor;
+
+  const langHint = effLang === "ja" && sub.lang === "auto" ? "（日语优先）" : "";
+  showSubtitleStatus(`正在连接实时字幕引擎${langHint}…`, "loading", 0);
+
+  const url = buildSubtitleStreamUrl({
+    sid,
+    t: anchor,
+    lang: effLang,
+    mode: sub.mode,
+  });
+
+  let es = null;
+  try {
+    es = new EventSource(url);
+  } catch {
+    showSubtitleStatus("实时字幕连接初始化失败", "error", 4500);
+    return;
+  }
+  sub.es = es;
+
+  es.addEventListener("status", (evt) => {
+    if (mySeq !== sub.streamSeq || !isOpen || sub.mode === "off" || sub.es !== es) return;
+    let payload = null;
+    try {
+      payload = JSON.parse(evt.data);
+    } catch {
+      payload = { message: String(evt.data || "") };
+    }
+    if (!payload) return;
+    if (payload.device) sub.deviceName = String(payload.device);
+    if (payload.translator) sub.translatorName = String(payload.translator);
+
+    const stage = String(payload.stage || "").toLowerCase();
+    const trLabel = formatTranslatorLabel(payload.translator || sub.translatorName);
+    const devLabel = sub.deviceName.toLowerCase() === "cuda" ? "GPU" : sub.deviceName ? sub.deviceName.toUpperCase() : "";
+    let msg = String(payload.message || "").trim();
+
+    if (!msg) {
+      if (stage.includes("download")) {
+        msg = "首次下载 Whisper 语音权重中，请稍候…";
+      } else if (stage.includes("load") || stage.includes("init")) {
+        msg = "正在加载本地语音识别模型…";
+      } else if (stage.includes("fallback")) {
+        msg = "AI 翻译不可用，已自动降级为免费翻译";
+      } else if (stage.includes("ready") || stage.includes("stream") || stage.includes("run")) {
+        msg = `${devLabel ? devLabel + " " : ""}实时识别中${trLabel ? " · " + trLabel : ""}`;
+      }
+    } else if (
+      trLabel &&
+      !msg.includes(trLabel) &&
+      (stage.includes("ready") || stage.includes("stream") || stage.includes("run"))
+    ) {
+      msg = `${msg} · ${trLabel}`;
+    }
+
+    if (stage.includes("fallback")) {
+      showSubtitleStatus(msg || "已自动降级为免费翻译", "warn", 5000);
+    } else if (stage.includes("error")) {
+      showSubtitleStatus(msg || "实时字幕引擎异常", "error", 6000);
+    } else if (stage.includes("ready") || stage.includes("stream") || stage.includes("run")) {
+      showSubtitleStatus(msg, "ready", sub.hasReceivedCue ? 2200 : 0);
+    } else {
+      showSubtitleStatus(msg, "loading", 0);
+    }
+  });
+
+  es.addEventListener("cue", (evt) => {
+    if (mySeq !== sub.streamSeq || !isOpen || sub.mode === "off" || sub.es !== es) return;
+    let cue = null;
+    try {
+      cue = JSON.parse(evt.data);
+    } catch {
+      return;
+    }
+    if (!cue || typeof cue !== "object") return;
+    if (cue.translator) sub.translatorName = String(cue.translator);
+
+    insertSortedCue(cue);
+    if (!sub.hasReceivedCue) {
+      sub.hasReceivedCue = true;
+      const trLabel = formatTranslatorLabel(cue.translator || sub.translatorName);
+      const devLabel = sub.deviceName.toLowerCase() === "cuda" ? "GPU " : "";
+      showSubtitleStatus(
+        `${devLabel}实时字幕已就绪${trLabel ? " · " + trLabel : ""}`,
+        "ready",
+        2200
+      );
+    }
+    renderActiveSubtitleCue();
+  });
+
+  es.addEventListener("done", (evt) => {
+    if (mySeq !== sub.streamSeq || !isOpen || sub.es !== es) return;
+    let data = null;
+    try {
+      data = JSON.parse(evt.data);
+    } catch {}
+    sub.eof = Boolean(data?.eof ?? true);
+    closeSubtitleEventSource();
+    if (!sub.hasReceivedCue && (!data || !data.total_cues)) {
+      showSubtitleStatus("当前片段未检测到人声字幕", "warn", 3200);
+    }
+  });
+
+  es.addEventListener("error", (evt) => {
+    if (mySeq !== sub.streamSeq || !isOpen || sub.es !== es) return;
+    // Server-sent custom `event: error` carries JSON payload in evt.data
+    if (evt && typeof evt.data === "string" && evt.data) {
+      let errData = null;
+      try {
+        errData = JSON.parse(evt.data);
+      } catch {
+        errData = { message: evt.data };
+      }
+      closeSubtitleEventSource();
+      showSubtitleStatus(errData?.message || "实时字幕识别出错", "error", 6000);
+      return;
+    }
+    // Transport error (e.g. 404 before backend enabled or dropped stream)
+    if (sub.eof) {
+      closeSubtitleEventSource();
+      return;
+    }
+    closeSubtitleEventSource();
+    if (!sub.hasReceivedCue) {
+      showSubtitleStatus("实时字幕服务暂未启用或连接失败", "warn", 4200);
+    } else {
+      showSubtitleStatus("字幕流连接已断开，拖动进度条可重连", "warn", 4000);
+    }
+  });
+}
+
+function onVideoSeeked() {
+  if (!isOpen || isEmbedMode || sub.mode === "off" || !dom.cpVideo) return;
+  renderActiveSubtitleCue();
+
+  const t = Number.isFinite(dom.cpVideo.currentTime) ? dom.cpVideo.currentTime : 0;
+  const coveredMin = Math.min(sub.minCachedTime, sub.anchorTime);
+  const coveredMax = Math.max(sub.maxCachedTime, sub.anchorTime);
+  const outsideAhead = t > coveredMax + 5;
+  const outsideBehind = t < coveredMin - 1.5;
+
+  if (!outsideAhead && !outsideBehind && sub.es) return;
+
+  if (sub.seekTimer) {
+    clearTimeout(sub.seekTimer);
+    sub.seekTimer = null;
+  }
+  sub.seekTimer = setTimeout(() => {
+    sub.seekTimer = null;
+    if (!isOpen || isEmbedMode || sub.mode === "off" || !dom.cpVideo) return;
+    startSubtitleStream(dom.cpVideo.currentTime || 0);
+  }, SUB_SEEK_DEBOUNCE_MS);
+}
+
+function applySubtitleSizeClass() {
+  if (!dom.cpSubLayer) return;
+  dom.cpSubLayer.classList.remove("size-sm", "size-md", "size-lg");
+  dom.cpSubLayer.classList.add(`size-${sub.size}`);
+}
+
+function setSubtitleMode(nextMode, showHud = false) {
+  if (!["off", "zh", "bilingual"].includes(nextMode)) return;
+  const prevMode = sub.mode;
+  sub.mode = nextMode;
+  if (nextMode === "zh" || nextMode === "bilingual") {
+    sub.lastOnMode = nextMode;
+  }
+  saveSubMode(nextMode);
+  updateSubtitleUI();
+
+  if (nextMode === "off") {
+    stopSubtitleStream(true);
+    if (showHud) showCenterHud("字幕：已关闭");
+    return;
+  }
+
+  if (showHud) {
+    showCenterHud(nextMode === "bilingual" ? "字幕：双语" : "字幕：中文字幕");
+  }
+
+  if (!isOpen || isEmbedMode) return;
+
+  // If switching between zh and bilingual while stream is already active, reconnect so backend sends matching fields (and immediately re-render existing cues)
+  if (prevMode === "off" || !sub.es) {
+    startSubtitleStream(dom.cpVideo?.currentTime || 0);
+  } else {
+    renderActiveSubtitleCue();
+    startSubtitleStream(dom.cpVideo?.currentTime || 0);
+  }
+}
+
+function setSubtitleLang(nextLang) {
+  if (!["auto", "ja", "en", "ko"].includes(nextLang)) return;
+  if (sub.lang === nextLang) return;
+  sub.lang = nextLang;
+  saveSubLang(nextLang);
+  updateSubtitleUI();
+  if (isOpen && !isEmbedMode && sub.mode !== "off") {
+    startSubtitleStream(dom.cpVideo?.currentTime || 0);
+  }
+}
+
+function setSubtitleSize(nextSize) {
+  if (!["sm", "md", "lg"].includes(nextSize)) return;
+  sub.size = nextSize;
+  saveSubSize(nextSize);
+  applySubtitleSizeClass();
+  updateSubtitleUI();
+}
+
+function toggleSubtitlesQuick() {
+  if (isEmbedMode) {
+    showCenterHud("网页嵌入模式暂不支持字幕");
+    return;
+  }
+  if (sub.mode === "off") {
+    setSubtitleMode(sub.lastOnMode || "zh", true);
+  } else {
+    setSubtitleMode("off", true);
+  }
+}
+
+function updateSubtitleUI() {
+  const active = sub.mode !== "off" && !isEmbedMode;
+  if (dom.cpSubBtn) {
+    dom.cpSubBtn.classList.toggle("is-active", active);
+    dom.cpSubBtn.title = active
+      ? `实时字幕：${sub.mode === "bilingual" ? "双语" : "中文"} (快捷键 C 开关)`
+      : "实时字幕 (快捷键 C 开关)";
+  }
+  if (dom.cpSubBtnText) {
+    dom.cpSubBtnText.textContent =
+      sub.mode === "bilingual" ? "CC 双语" : sub.mode === "zh" ? "CC 中文" : "CC";
+  }
+  if (dom.cpSubWrap) {
+    dom.cpSubWrap.style.display = isEmbedMode ? "none" : "";
+  }
+  renderSubtitleMenu();
+}
+
+function renderSubtitleMenu() {
+  if (!dom.cpSubMenu) return;
+  const javAutoHint = sub.lang === "auto" && isJavVideo(currentItem, getActiveCandidate());
+
+  dom.cpSubMenu.innerHTML = `
+    <div class="cp-sub-group">
+      <div class="cp-sub-group-label">字幕模式 <span class="cp-sub-kbd">C</span></div>
+      <div class="cp-sub-seg">
+        ${SUB_MODES.map(
+          (m) =>
+            `<button type="button" class="cp-sub-seg-btn${sub.mode === m.value ? " on" : ""}" data-sub-mode="${m.value}">${esc(m.label)}</button>`
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="cp-sub-group">
+      <div class="cp-sub-group-label">源语言</div>
+      <div class="cp-sub-seg cp-sub-seg-4">
+        ${SUB_LANGS.map(
+          (l) =>
+            `<button type="button" class="cp-sub-seg-btn${sub.lang === l.value ? " on" : ""}" data-sub-lang="${l.value}">${esc(l.label)}</button>`
+        ).join("")}
+      </div>
+      ${
+        javAutoHint
+          ? `<div class="cp-sub-smart-hint">已识别日系片源，自动模式将优先按日语识别</div>`
+          : ""
+      }
+    </div>
+
+    <div class="cp-sub-group">
+      <div class="cp-sub-group-label">字幕字号</div>
+      <div class="cp-sub-seg">
+        ${SUB_SIZES.map(
+          (s) =>
+            `<button type="button" class="cp-sub-seg-btn${sub.size === s.value ? " on" : ""}" data-sub-size="${s.value}">${esc(s.label)}</button>`
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="cp-sub-menu-foot">
+      <button type="button" class="cp-sub-cfg-btn" id="cpSubCfgJumpBtn">
+        ${icon("settings", "icon icon-sm")}
+        <span>配置 DeepSeek / AI 翻译</span>
+      </button>
+    </div>
+  `;
+
+  dom.cpSubMenu.querySelectorAll("[data-sub-mode]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSubtitleMode(btn.dataset.subMode, false);
+    });
+  });
+
+  dom.cpSubMenu.querySelectorAll("[data-sub-lang]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSubtitleLang(btn.dataset.subLang);
+    });
+  });
+
+  dom.cpSubMenu.querySelectorAll("[data-sub-size]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSubtitleSize(btn.dataset.subSize);
+    });
+  });
+
+  dom.cpSubMenu.querySelector("#cpSubCfgJumpBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeAllPopups();
+    hooksRef.onOpenSubtitleSettings?.();
+  });
 }
 
 // ---------------- Quality & Speed Switching ----------------
@@ -1351,6 +2028,7 @@ function togglePopup(name) {
   closeAllPopups();
   if (!next) return;
   openPopup = next;
+  if (next === "sub") dom.cpSubWrap?.classList.add("open");
   if (next === "quality") dom.cpQualityWrap?.classList.add("open");
   if (next === "speed") dom.cpSpeedWrap?.classList.add("open");
   if (next === "source") dom.cpSourceWrap?.classList.add("open");
@@ -1359,6 +2037,7 @@ function togglePopup(name) {
 
 function closeAllPopups() {
   openPopup = null;
+  dom.cpSubWrap?.classList.remove("open");
   dom.cpQualityWrap?.classList.remove("open");
   dom.cpSpeedWrap?.classList.remove("open");
   dom.cpSourceWrap?.classList.remove("open");
@@ -1531,6 +2210,10 @@ function bindEvents() {
     wakeControls();
   });
 
+  dom.cpSubBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    togglePopup("sub");
+  });
   dom.cpQualityBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     togglePopup("quality");
@@ -1560,7 +2243,11 @@ function bindEvents() {
     updatePlayPauseUI();
     wakeControls();
   });
-  video.addEventListener("timeupdate", updateTimeAndProgress);
+  video.addEventListener("timeupdate", () => {
+    updateTimeAndProgress();
+    renderActiveSubtitleCue();
+  });
+  video.addEventListener("seeked", onVideoSeeked);
   video.addEventListener("progress", updateTimeAndProgress);
   video.addEventListener("durationchange", updateTimeAndProgress);
   video.addEventListener("waiting", () => {
@@ -1669,6 +2356,8 @@ function bindProgressBarEvents() {
 
 function onDocumentKeyDown(e) {
   if (!isOpen) return;
+  // Let sibling modals opened above the player (e.g. Settings Modal) handle keys/Escape
+  if (document.querySelector(".modal-bg.open:not(#playerModal)")) return;
 
   const activeEl = document.activeElement;
   const activeTag = (activeEl?.tagName || "").toLowerCase();
@@ -1766,6 +2455,12 @@ function onDocumentKeyDown(e) {
   if (lower === "f") {
     e.preventDefault();
     toggleFullscreen();
+    return;
+  }
+
+  if (lower === "c") {
+    e.preventDefault();
+    toggleSubtitlesQuick();
     return;
   }
 

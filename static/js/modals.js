@@ -3,6 +3,7 @@
 import { S, esc, store } from "./state.js";
 import {
   fetchConfig,
+  fetchSubtitleStatus,
   fetchTgStatus,
   logoutTg,
   pollTgQr,
@@ -11,11 +12,13 @@ import {
   sendTgPhoneCode,
   startTgQr,
   submitTg2fa,
+  testSubtitleTranslation,
   verifyTgPhone,
 } from "./api.js";
 import { renderSourcePopover } from "./popover.js";
 
 let hooksRef = {};
+const subKeyState = { set: false, cleared: false };
 
 export function initModals(hooks) {
   hooksRef = hooks || {};
@@ -49,6 +52,16 @@ export function initModals(hooks) {
   document.getElementById("tgLogoutBtn")?.addEventListener("click", handleLogoutTg);
 
   document.getElementById("cfgSaveBtn")?.addEventListener("click", handleSaveGeneralConfig);
+  document.getElementById("cfgPresetDeepSeek")?.addEventListener("click", () => applySubtitlePreset("deepseek"));
+  document.getElementById("cfgPresetOllama")?.addEventListener("click", () => applySubtitlePreset("ollama"));
+  document.getElementById("cfgSubKeyClearBtn")?.addEventListener("click", handleClearSubApiKey);
+  document.getElementById("cfgSubApiKey")?.addEventListener("input", () => {
+    const inp = document.getElementById("cfgSubApiKey");
+    if (inp && inp.value.trim()) {
+      subKeyState.cleared = false;
+    }
+  });
+  document.getElementById("cfgSubTestBtn")?.addEventListener("click", handleTestSubtitleTranslation);
 }
 
 export function closeModal(id) {
@@ -296,14 +309,178 @@ async function handleLogoutTg() {
   }
 }
 
-// ---------------- General Settings Modal ----------------
+// ---------------- General Settings Modal & Subtitle AI Config ----------------
 
-export async function openCfgModal() {
+function syncSubApiKeyUI() {
+  const input = document.getElementById("cfgSubApiKey");
+  const badge = document.getElementById("cfgSubKeyBadge");
+  const clearBtn = document.getElementById("cfgSubKeyClearBtn");
+  if (!input) return;
+
+  if (subKeyState.set && !subKeyState.cleared) {
+    input.placeholder = "已保存，留空不修改";
+    if (badge) badge.hidden = false;
+    if (clearBtn) clearBtn.hidden = false;
+  } else if (subKeyState.cleared) {
+    input.placeholder = "将清空已保存的 Key（保存后生效）";
+    if (badge) badge.hidden = true;
+    if (clearBtn) clearBtn.hidden = true;
+  } else {
+    input.placeholder = "输入 API Key（如 sk-...）";
+    if (badge) badge.hidden = true;
+    if (clearBtn) clearBtn.hidden = true;
+  }
+}
+
+function getSubtitleApiKeyPayload() {
+  const raw = (document.getElementById("cfgSubApiKey")?.value || "").trim();
+  if (raw) return raw;
+  if (subKeyState.cleared) return "";
+  if (subKeyState.set) return "********";
+  return "";
+}
+
+function handleClearSubApiKey() {
+  const input = document.getElementById("cfgSubApiKey");
+  if (input) input.value = "";
+  subKeyState.set = false;
+  subKeyState.cleared = true;
+  syncSubApiKeyUI();
+}
+
+function applySubtitlePreset(kind) {
+  const providerEl = document.getElementById("cfgSubProvider");
+  const baseEl = document.getElementById("cfgSubBaseUrl");
+  const modelEl = document.getElementById("cfgSubModel");
+  const keyEl = document.getElementById("cfgSubApiKey");
+  if (!providerEl || !baseEl || !modelEl) return;
+
+  if (kind === "deepseek") {
+    providerEl.value = "deepseek";
+    baseEl.value = "https://api.deepseek.com/v1";
+    modelEl.value = "deepseek-chat";
+    hooksRef.onToast?.(
+      subKeyState.set ? "已填入 DeepSeek 预设" : "已填入 DeepSeek 预设，请填写 API Key",
+      "ok"
+    );
+    if (!subKeyState.set && keyEl && !keyEl.value.trim()) {
+      keyEl.focus();
+    }
+  } else if (kind === "ollama") {
+    providerEl.value = "ollama";
+    baseEl.value = "http://127.0.0.1:11434/v1";
+    modelEl.value = "qwen2.5:7b";
+    hooksRef.onToast?.("已填入本地 Ollama 预设（无需 API Key）", "ok");
+  }
+}
+
+async function refreshSubtitleEngineStatus() {
+  const bar = document.getElementById("subStatusBar");
+  if (!bar) return;
+  bar.innerHTML = `<span class="sub-status-chip is-muted">正在检测本地字幕引擎状态…</span>`;
+
+  const st = await fetchSubtitleStatus();
+  if (!st || st.unsupported || !st.ok) {
+    const tip =
+      st && !st.unsupported && st.error
+        ? `本地字幕引擎：待启用（${st.error}）`
+        : "本地字幕引擎：待启用";
+    bar.innerHTML = `<span class="sub-status-chip is-muted">${esc(tip)}</span>`;
+    return;
+  }
+
+  const chips = [];
+  if (st.gpu || String(st.device || "").toLowerCase() === "cuda") {
+    chips.push(`<span class="sub-status-chip is-ok">GPU · CUDA 就绪</span>`);
+  } else {
+    chips.push(`<span class="sub-status-chip is-warn">CPU 模式</span>`);
+  }
+
+  if (st.whisper_installed) {
+    const modelTxt = st.model ? ` ${st.model}` : "";
+    const cacheTxt = st.model_cached ? " · 已缓存" : " · 首次自动下载";
+    chips.push(`<span class="sub-status-chip is-ok">Whisper${esc(modelTxt)}${cacheTxt}</span>`);
+  } else {
+    chips.push(`<span class="sub-status-chip is-err">未安装 Whisper</span>`);
+  }
+
+  if (st.ffmpeg) {
+    chips.push(`<span class="sub-status-chip is-ok">ffmpeg 就绪</span>`);
+  } else {
+    chips.push(`<span class="sub-status-chip is-err">缺少 ffmpeg</span>`);
+  }
+
+  if (st.ai_configured) {
+    chips.push(`<span class="sub-status-chip is-accent">AI 翻译已就绪 (${esc(st.provider || "auto")})</span>`);
+  } else {
+    chips.push(`<span class="sub-status-chip is-muted">翻译：免费回退 (${esc(st.provider || "auto")})</span>`);
+  }
+
+  if (st.error) {
+    chips.push(`<span class="sub-status-chip is-err" title="${esc(st.error)}">${esc(st.error)}</span>`);
+  }
+
+  bar.innerHTML = chips.join("");
+}
+
+async function handleTestSubtitleTranslation() {
+  const btn = document.getElementById("cfgSubTestBtn");
+  const box = document.getElementById("cfgSubTestResult");
+  if (!btn || !box) return;
+
+  btn.disabled = true;
+  const origText = btn.textContent;
+  btn.textContent = "测试中…";
+  box.hidden = false;
+  box.className = "sub-test-result";
+  box.textContent = "正在请求翻译测试…";
+
+  try {
+    const payload = {
+      provider: document.getElementById("cfgSubProvider")?.value || "auto",
+      base_url: (document.getElementById("cfgSubBaseUrl")?.value || "").trim(),
+      model: (document.getElementById("cfgSubModel")?.value || "").trim(),
+      api_key: getSubtitleApiKeyPayload(),
+      sample_text: "今夜は月が綺麗ですね、もう少し一緒にいてくれますか？",
+    };
+    const res = await testSubtitleTranslation(payload);
+    if (res && res.ok) {
+      const used = res.provider_used || payload.provider || "auto";
+      const fb = res.fallback_used ? "（已自动降级）" : "";
+      const ms = res.elapsed_ms != null ? `${res.elapsed_ms}ms` : "";
+      box.className = "sub-test-result " + (res.fallback_used ? "is-warn" : "is-ok");
+      box.innerHTML = `
+        <div class="sub-test-meta">引擎：<strong>${esc(used)}</strong>${esc(fb)}${ms ? ` · 耗时 ${esc(ms)}` : ""}</div>
+        <div class="sub-test-out">译文：${esc(res.translated || "(空)")}</div>
+      `;
+    } else if (res && res.unsupported) {
+      box.className = "sub-test-result is-warn";
+      box.textContent = "后端尚未启用 /api/subtitles/test 接口，可先保存配置等待引擎上线。";
+    } else {
+      box.className = "sub-test-result is-err";
+      box.textContent = (res && res.error) || "翻译测试失败，请检查 Base URL、模型名与 API Key。";
+    }
+  } catch (e) {
+    box.className = "sub-test-result is-err";
+    box.textContent = "测试请求失败：" + (e?.message || "网络异常");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
+  }
+}
+
+export async function openCfgModal(opts = {}) {
   const msg = document.getElementById("cfgMsg");
   if (msg) {
     msg.className = "form-msg";
     msg.textContent = "";
   }
+  const testRes = document.getElementById("cfgSubTestResult");
+  if (testRes) {
+    testRes.hidden = true;
+    testRes.textContent = "";
+  }
+
   try {
     const cfg = await fetchConfig();
     document.getElementById("cfgProxy").value = cfg.proxy || "";
@@ -311,14 +488,45 @@ export async function openCfgModal() {
     document.getElementById("cfgRedgifs").value = cfg.sources?.redgifs?.user_token || "";
     document.getElementById("cfgTgChannels").value = (cfg.sources?.tg_web?.channels || []).join("\n");
     document.getElementById("cfgStrict").checked = S.strict;
+
+    const subProvider = document.getElementById("cfgSubProvider");
+    const subBase = document.getElementById("cfgSubBaseUrl");
+    const subModel = document.getElementById("cfgSubModel");
+    const subKey = document.getElementById("cfgSubApiKey");
+    const subWhisper = document.getElementById("cfgSubWhisperModel");
+    const subLang = document.getElementById("cfgSubSourceLang");
+
+    if (subProvider) subProvider.value = cfg.subtitle_provider || "auto";
+    if (subBase) subBase.value = cfg.subtitle_ai_base_url || "";
+    if (subModel) subModel.value = cfg.subtitle_ai_model || "";
+    if (subWhisper) subWhisper.value = cfg.subtitle_whisper_model || "large-v3-turbo";
+    if (subLang) subLang.value = cfg.subtitle_source_lang || "auto";
+    if (subKey) subKey.value = "";
+
+    subKeyState.set = Boolean(cfg.subtitle_ai_api_key_set || cfg.subtitle_ai_api_key === "********");
+    subKeyState.cleared = false;
+    syncSubApiKeyUI();
   } catch (e) {
     if (msg) {
       msg.className = "form-msg err";
       msg.textContent = "加载配置失败：" + e.message;
     }
   }
-  document.getElementById("cfgModal")?.classList.add("open");
+
+  const modal = document.getElementById("cfgModal");
+  modal?.classList.add("open");
   document.body.classList.add("no-scroll");
+
+  refreshSubtitleEngineStatus();
+
+  if (opts && opts.focusSubtitles) {
+    requestAnimationFrame(() => {
+      document.getElementById("cfgSubtitleSection")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }
 }
 
 async function handleSaveGeneralConfig() {
@@ -326,18 +534,43 @@ async function handleSaveGeneralConfig() {
   S.strict = document.getElementById("cfgStrict").checked;
   store.setStrict(S.strict);
 
+  const rawKeyTyped = (document.getElementById("cfgSubApiKey")?.value || "").trim();
+  const subPayload = {
+    subtitle_provider: document.getElementById("cfgSubProvider")?.value || "auto",
+    subtitle_ai_base_url: (document.getElementById("cfgSubBaseUrl")?.value || "").trim(),
+    subtitle_ai_model: (document.getElementById("cfgSubModel")?.value || "").trim(),
+    subtitle_ai_api_key: getSubtitleApiKeyPayload(),
+    subtitle_whisper_model: document.getElementById("cfgSubWhisperModel")?.value || "large-v3-turbo",
+    subtitle_source_lang: document.getElementById("cfgSubSourceLang")?.value || "auto",
+  };
+
   try {
     const d = await saveConfig({
       proxy: document.getElementById("cfgProxy").value.trim(),
       cache_ttl: Number(document.getElementById("cfgTtl").value || 300),
       redgifs_token: document.getElementById("cfgRedgifs").value.trim(),
       tg_channels: document.getElementById("cfgTgChannels").value.trim(),
+      ...subPayload,
     });
     if (msg) {
       msg.className = "form-msg " + (d.error ? "err" : "ok");
       msg.textContent = d.error || "设置已保存并热生效。";
     }
-    if (!d.error) hooksRef.onToast?.("设置已保存", "ok");
+    if (!d.error) {
+      if (rawKeyTyped) {
+        subKeyState.set = true;
+        subKeyState.cleared = false;
+        const keyInput = document.getElementById("cfgSubApiKey");
+        if (keyInput) keyInput.value = "";
+      } else if (subKeyState.cleared) {
+        subKeyState.set = false;
+        subKeyState.cleared = false;
+      }
+      syncSubApiKeyUI();
+      refreshSubtitleEngineStatus();
+      hooksRef.onSubtitleConfigSaved?.(subPayload);
+      hooksRef.onToast?.("设置已保存", "ok");
+    }
   } catch (e) {
     if (msg) {
       msg.className = "form-msg err";

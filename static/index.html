@@ -223,6 +223,16 @@
         <video id="cpVideo" class="cp-video" playsinline preload="auto"></video>
         <div class="cp-embed-host" id="cpEmbedHost" hidden></div>
         <div class="cp-boost-pill" id="cpBoostPill" aria-live="polite"></div>
+        <div class="cp-sub-status" id="cpSubStatus" aria-live="polite" hidden>
+          <span class="cp-sub-status-dot" id="cpSubStatusDot" aria-hidden="true"></span>
+          <span class="cp-sub-status-text" id="cpSubStatusText"></span>
+        </div>
+        <div class="cp-sub-layer size-md" id="cpSubLayer" aria-live="polite">
+          <div class="cp-sub-box" id="cpSubBox" hidden>
+            <div class="cp-sub-zh" id="cpSubZh"></div>
+            <div class="cp-sub-orig" id="cpSubOrig" hidden></div>
+          </div>
+        </div>
         <div class="cp-center-hud" id="cpCenterHud" aria-hidden="true"></div>
         <div class="cp-click-play" id="cpClickPlay" hidden></div>
 
@@ -267,6 +277,13 @@
           </div>
 
           <div class="cp-ctrl-right">
+            <div class="cp-pop-wrap cp-sub-wrap" id="cpSubWrap">
+              <button type="button" class="cp-pill-btn cp-sub-btn" id="cpSubBtn" aria-haspopup="menu" title="实时字幕 (C)">
+                <span class="cp-sub-dot" id="cpSubDot" aria-hidden="true"></span>
+                <span id="cpSubBtnText">CC</span>
+              </button>
+              <div class="cp-popup cp-popup-up cp-sub-menu" id="cpSubMenu" role="menu"></div>
+            </div>
             <div class="cp-pop-wrap" id="cpQualityWrap">
               <button type="button" class="cp-pill-btn" id="cpQualityBtn" aria-haspopup="menu" title="切换清晰度">画质</button>
               <div class="cp-popup cp-popup-up cp-quality-menu" id="cpQualityMenu" role="menu"></div>
@@ -376,7 +393,7 @@
 
   <!-- General Settings Modal -->
   <div class="modal-bg" id="cfgModal">
-    <div class="modal-box">
+    <div class="modal-box modal-box-wide">
       <div class="modal-head">
         <h3>Prism 2.0 偏好设置</h3>
         <button type="button" class="close-btn" data-close-modal="cfgModal" aria-label="关闭">
@@ -402,7 +419,7 @@
 
       <div class="field">
         <label for="cfgTgChannels">免登录公开 TG 频道直搜（每行一个频道用户名）</label>
-        <textarea id="cfgTgChannels" rows="4" placeholder="cosplaytele2&#10;CosplayHub"></textarea>
+        <textarea id="cfgTgChannels" rows="3" placeholder="cosplaytele2&#10;CosplayHub"></textarea>
       </div>
 
       <label class="switch-row">
@@ -413,7 +430,87 @@
         <input type="checkbox" id="cfgStrict" checked>
       </label>
 
-      <button type="button" class="btn-primary" id="cfgSaveBtn">保存并热生效</button>
+      <!-- Real-Time Subtitles & AI Translation Section -->
+      <section class="cfg-section" id="cfgSubtitleSection" aria-label="实时字幕与 AI 翻译">
+        <div class="cfg-section-head">
+          <div>
+            <h4 class="cfg-section-title">实时字幕与 AI 翻译</h4>
+            <p class="cfg-section-desc">内置播放器 GPU 实时语音识别 + AI 字幕翻译（快捷键 C 开关）</p>
+          </div>
+          <div class="sub-preset-bar">
+            <button type="button" class="sub-preset-btn" id="cfgPresetDeepSeek">填入 DeepSeek</button>
+            <button type="button" class="sub-preset-btn" id="cfgPresetOllama">填入本地 Ollama</button>
+          </div>
+        </div>
+
+        <div class="sub-status-bar" id="subStatusBar" aria-live="polite">
+          <span class="sub-status-chip is-muted">正在检测本地字幕引擎状态…</span>
+        </div>
+
+        <div class="form-grid2">
+          <div class="field">
+            <label for="cfgSubProvider">翻译引擎</label>
+            <select id="cfgSubProvider">
+              <option value="auto">自动（有 Key 用 AI，否则免费翻译）</option>
+              <option value="deepseek">DeepSeek（推荐）</option>
+              <option value="openai">OpenAI 兼容接口</option>
+              <option value="ollama">本地 Ollama</option>
+              <option value="gtx">仅免费翻译 (GTX)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cfgSubWhisperModel">本地语音模型</label>
+            <select id="cfgSubWhisperModel">
+              <option value="large-v3-turbo">large-v3-turbo（推荐 · RTX 4060 Ti）</option>
+              <option value="medium">medium（均衡）</option>
+              <option value="small">small（轻量快速）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid2">
+          <div class="field">
+            <label for="cfgSubBaseUrl">API Base URL</label>
+            <input id="cfgSubBaseUrl" placeholder="https://api.deepseek.com/v1" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="cfgSubModel">模型名称</label>
+            <input id="cfgSubModel" placeholder="deepseek-chat" spellcheck="false">
+          </div>
+        </div>
+
+        <div class="form-grid2">
+          <div class="field">
+            <label for="cfgSubApiKey" class="field-label-row">
+              <span>API Key</span>
+              <span class="sub-key-badge" id="cfgSubKeyBadge" hidden>已保存</span>
+            </label>
+            <div class="field-row">
+              <input id="cfgSubApiKey" type="password" placeholder="输入 API Key（如 sk-...）" autocomplete="new-password" spellcheck="false">
+              <button type="button" class="btn-secondary sub-key-clear" id="cfgSubKeyClearBtn" hidden>清空</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cfgSubSourceLang">默认识别源语言</label>
+            <select id="cfgSubSourceLang">
+              <option value="auto">自动检测（日系源优先日语）</option>
+              <option value="ja">日语 (ja)</option>
+              <option value="en">英语 (en)</option>
+              <option value="ko">韩语 (ko)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sub-test-row">
+          <button type="button" class="btn-secondary" id="cfgSubTestBtn">测试翻译</button>
+          <span class="sub-test-hint">测试当前表单配置（无需先保存）</span>
+        </div>
+        <div class="sub-test-result" id="cfgSubTestResult" hidden></div>
+      </section>
+
+      <div class="cfg-foot-actions">
+        <button type="button" class="btn-primary" id="cfgSaveBtn">保存并热生效</button>
+      </div>
       <div id="cfgMsg" class="form-msg"></div>
     </div>
   </div>
