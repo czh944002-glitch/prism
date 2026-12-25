@@ -1,8 +1,16 @@
 // Right Slide-Over Detail Drawer & Favorites Drawer
 
 import { COVER_FALLBACK_URI, icon } from "./icons.js";
-import { S, canInlinePlay, esc, fmtDate, fmtDur, fmtNum } from "./state.js";
+import { S, esc, fmtDate, fmtDur, fmtNum } from "./state.js";
 import { openExternal, translateText } from "./api.js";
+
+function canDesktopPlay(it) {
+  if (!it) return false;
+  const hasHttpUrl = Boolean(it.url && /^https?:\/\//i.test(it.url));
+  const isPureTgText = it.category === "telegram" && !it.thumb_resolved && !it.embed && !it.preview_resolved;
+  if (isPureTgText) return false;
+  return Boolean(hasHttpUrl || it.embed || it.preview_resolved);
+}
 
 let hooksRef = {};
 let activeDrawer = null; // "detail" | "favs" | null
@@ -81,7 +89,7 @@ function renderDetailContent(it) {
 
   const isFav = S.favs.has(it.uid);
   const imgSrc = it.thumb_resolved || COVER_FALLBACK_URI;
-  const playable = canInlinePlay(it);
+  const playable = canDesktopPlay(it);
   const dur = fmtDur(it.duration);
   const views = it.views != null ? fmtNum(it.views) : "";
   const dateStr = fmtDate(it.created);
@@ -105,7 +113,7 @@ function renderDetailContent(it) {
         <img id="detailCoverImg" referrerpolicy="no-referrer" src="${esc(imgSrc)}" alt="">
         ${
           playable
-            ? `<button type="button" class="detail-play-overlay" id="detailPlayBtn" title="站内播放预览">
+            ? `<button type="button" class="detail-play-overlay" id="detailPlayBtn" title="桌面内置影院播放">
                 <span class="detail-play-circle">${icon("play", "icon icon-lg")}</span>
               </button>`
             : ""
@@ -123,10 +131,21 @@ function renderDetailContent(it) {
     </div>
 
     <div class="detail-actions">
-      <button type="button" class="btn-primary" id="detailOpenBtn">
-        ${icon(it.tg_url ? "send" : "externalLink", "icon icon-sm")}
-        <span>${it.tg_url ? "纸飞机直达" : "打开源站"}</span>
-      </button>
+      ${
+        playable
+          ? `<button type="button" class="btn-primary" id="detailPlayBtn2">
+              ${icon("play", "icon icon-sm")}
+              <span>桌面内置播放</span>
+            </button>
+            <button type="button" class="btn-secondary" id="detailOpenBtn">
+              ${icon(it.tg_url && !it.url ? "send" : "externalLink", "icon icon-sm")}
+              <span>${it.tg_url && !it.url ? "纸飞机直达" : "外部浏览器打开"}</span>
+            </button>`
+          : `<button type="button" class="btn-primary" id="detailOpenBtn">
+              ${icon(it.tg_url ? "send" : "externalLink", "icon icon-sm")}
+              <span>${it.tg_url ? "纸飞机直达" : "外部浏览器打开"}</span>
+            </button>`
+      }
       <button type="button" class="btn-secondary${isFav ? " on" : ""}" id="detailFavBtn">
         ${icon(isFav ? "starFilled" : "star", "icon icon-sm")}
         <span>${isFav ? "已收藏" : "加入收藏"}</span>
@@ -137,10 +156,10 @@ function renderDetailContent(it) {
       </button>
       ${
         it.tg_url && it.url
-          ? `<button type="button" class="btn-secondary" id="detailWebBtn">${icon("globe", "icon icon-sm")}<span>网页预览</span></button>`
-          : playable
-          ? `<button type="button" class="btn-secondary" id="detailPlayBtn2">${icon("play", "icon icon-sm")}<span>站内播放</span></button>`
-          : `<button type="button" class="btn-secondary" id="detailSearchAuthorBtn" ${it.author ? "" : "disabled"}>${icon("search", "icon icon-sm")}<span>搜同作者</span></button>`
+          ? `<button type="button" class="btn-secondary" id="detailTgBtn">${icon("send", "icon icon-sm")}<span>纸飞机直达</span></button>`
+          : !playable && it.author
+          ? `<button type="button" class="btn-secondary" id="detailSearchAuthorBtn">${icon("search", "icon icon-sm")}<span>搜同作者</span></button>`
+          : ""
       }
     </div>
 
@@ -179,10 +198,20 @@ function renderDetailContent(it) {
                   <div class="alt-src">${esc(alt.source_name || alt.source)}</div>
                   <div class="alt-meta">${badges.join("") || "<span>备用来源</span>"}</div>
                 </div>
-                <button type="button" class="alt-go" data-alt-idx="${idx}">
-                  <span>${alt.tg_link ? "TG直达" : "前往"}</span>
-                  ${icon("arrowUpRight", "icon icon-sm")}
-                </button>
+                <div class="alt-actions">
+                  ${
+                    alt.url && /^https?:\/\//i.test(alt.url)
+                      ? `<button type="button" class="alt-go alt-play" data-alt-play-idx="${idx}" title="在内置播放器中切至此源播放">
+                          ${icon("play", "icon icon-sm")}
+                          <span>播放</span>
+                        </button>`
+                      : ""
+                  }
+                  <button type="button" class="alt-go" data-alt-idx="${idx}">
+                    <span>${alt.tg_link ? "TG直达" : "外部"}</span>
+                    ${icon("arrowUpRight", "icon icon-sm")}
+                  </button>
+                </div>
               </div>`;
           })
           .join("")}
@@ -260,16 +289,16 @@ function renderDetailContent(it) {
 
   // Action buttons
   body.querySelector("#detailOpenBtn")?.addEventListener("click", () => {
-    openExternal(it.tg_url || it.url);
+    openExternal(playable ? it.url || it.tg_url : it.tg_url || it.url);
   });
-  body.querySelector("#detailWebBtn")?.addEventListener("click", () => {
-    openExternal(it.url);
+  body.querySelector("#detailTgBtn")?.addEventListener("click", () => {
+    openExternal(it.tg_url);
   });
   body.querySelector("#detailFavBtn")?.addEventListener("click", () => {
     hooksRef.onToggleFav?.(it);
   });
   body.querySelector("#detailCopyBtn")?.addEventListener("click", () => {
-    copyLink(it.tg_url || it.url);
+    copyLink(it.url || it.tg_url);
   });
   body.querySelector("#detailPlayBtn")?.addEventListener("click", () => {
     hooksRef.onOpenPlayer?.(it);
@@ -283,8 +312,14 @@ function renderDetailContent(it) {
     hooksRef.onSearchQuery?.(it.author);
   });
 
-  // Alternative source direct launch
-  body.querySelectorAll(".alt-go").forEach((btn) => {
+  // Alternative source direct play / external launch
+  body.querySelectorAll(".alt-play").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const alt = alts[Number(btn.dataset.altPlayIdx)];
+      if (alt && alt.url) hooksRef.onOpenPlayer?.(it, alt.url);
+    });
+  });
+  body.querySelectorAll(".alt-go[data-alt-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const alt = alts[Number(btn.dataset.altIdx)];
       if (alt) openExternal(alt.tg_link || alt.url);

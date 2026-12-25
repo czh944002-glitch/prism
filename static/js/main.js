@@ -49,10 +49,15 @@ import {
   closeTopModal,
   initModals,
   openCfgModal,
-  openPlayerModal,
   openTgModal,
   updateTgUI,
 } from "./modals.js";
+import {
+  initPlayer,
+  isPlayerOpen,
+  openPlayer,
+  syncPlayerFavState,
+} from "./player.js";
 import { renderWelcomeCanvas } from "./welcome.js";
 
 const $ = (id) => document.getElementById(id);
@@ -232,6 +237,7 @@ function showResultsView() {
 
 const cardHooks = {
   onOpenDetail: (it) => openDetailDrawer(it),
+  onPlay: (it) => openPlayer(it),
   onToggleFav: (it) => handleToggleFav(it),
   onToast: (msg, kind) => showToast(msg, kind),
 };
@@ -727,6 +733,7 @@ async function handleToggleFav(it) {
       S.favs.delete(uid);
       S.favItems = S.favItems.filter((x) => x.uid !== uid);
       syncCardFavState(uid, false);
+      syncPlayerFavState(uid, false);
       refreshDetailFav(uid);
       renderFavsList($("favDrawerSearch")?.value.trim() || "");
       updateFavBadge();
@@ -738,6 +745,7 @@ async function handleToggleFav(it) {
         S.favs.add(uid);
         S.favItems = [it, ...S.favItems.filter((x) => x.uid !== uid)];
         syncCardFavState(uid, true);
+        syncPlayerFavState(uid, true);
         refreshDetailFav(uid);
         renderFavsList($("favDrawerSearch")?.value.trim() || "");
         updateFavBadge();
@@ -804,7 +812,6 @@ async function bootstrap() {
     ["tgJumpIconSlot", "send", "icon icon-sm"],
     ["detailCloseIconSlot", "x", "icon icon-sm"],
     ["favsCloseIconSlot", "x", "icon icon-sm"],
-    ["playerCloseIconSlot", "x", "icon icon-sm"],
     ["tgModalCloseIconSlot", "x", "icon icon-sm"],
     ["cfgModalCloseIconSlot", "x", "icon icon-sm"],
   ];
@@ -821,10 +828,16 @@ async function bootstrap() {
   // Initialize sub-modules
   initDrawers({
     onToggleFav: (it) => handleToggleFav(it),
-    onOpenPlayer: (it) => openPlayerModal(it),
+    onOpenPlayer: (it, startSource) => openPlayer(it, startSource),
     onSearchQuery: (q) => submitSearch(q),
     onReloadFavs: () => reloadFavs(),
     onToast: (msg, kind) => showToast(msg, kind),
+  });
+
+  initPlayer({
+    onToggleFav: (it) => handleToggleFav(it),
+    onToast: (msg, kind) => showToast(msg, kind),
+    onBeforeOpen: () => cleanupAllCardPreviews(),
   });
 
   initSourcePopover({
@@ -967,6 +980,7 @@ async function bootstrap() {
 
   // Global keyboard shortcuts (Ctrl+K / / / Esc)
   document.addEventListener("keydown", (e) => {
+    if (isPlayerOpen()) return;
     if (e.key === "Escape") {
       if (closeTopModal()) return;
       if (isDrawerOpen()) {

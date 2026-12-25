@@ -198,16 +198,87 @@
     </div>
   </aside>
 
-  <!-- Inline Video Player Modal -->
-  <div class="modal-bg" id="playerModal">
-    <div class="player-box">
-      <button type="button" class="close-btn player-close" data-close-modal="playerModal" aria-label="关闭播放器">
-        <span id="playerCloseIconSlot"></span>
-      </button>
-      <div class="player-stage" id="playerStage"></div>
-      <div class="player-foot">
-        <span class="player-title" id="playerTitle"></span>
-        <a class="player-ext" id="playerExtLink" target="_blank" rel="noopener noreferrer">在来源站打开 ↗</a>
+  <!-- Built-In Warm Obsidian Cinema Video Player Modal -->
+  <div class="modal-bg cinema-modal" id="playerModal" role="dialog" aria-modal="true" aria-label="内置影院播放器">
+    <div class="cinema-player" id="cinemaPlayer">
+      <!-- Top Bar (Auto-fades with bottom bar) -->
+      <div class="cp-topbar" id="cpTopBar">
+        <div class="cp-top-left">
+          <div class="cp-title" id="cpTitle"></div>
+          <div class="cp-badges" id="cpMetaBadges"></div>
+        </div>
+        <div class="cp-top-right">
+          <div class="cp-pop-wrap cp-source-wrap" id="cpSourceWrap" hidden>
+            <button type="button" class="cp-top-btn cp-source-btn" id="cpSourceBtn" aria-haspopup="menu"></button>
+            <div class="cp-popup cp-popup-down cp-source-menu" id="cpSourceMenu" role="menu"></div>
+          </div>
+          <button type="button" class="cp-top-btn cp-fav-btn" id="cpFavBtn" title="加入收藏" aria-label="收藏"></button>
+          <button type="button" class="cp-top-btn cp-ext-btn" id="cpExtBtn" title="在外部浏览器打开"></button>
+          <button type="button" class="cp-top-btn cp-close-btn" id="cpCloseBtn" title="关闭播放器 (Esc)" aria-label="关闭播放器"></button>
+        </div>
+      </div>
+
+      <!-- Video / Embed Stage -->
+      <div class="cp-stage" id="cpStage">
+        <video id="cpVideo" class="cp-video" playsinline preload="auto"></video>
+        <div class="cp-embed-host" id="cpEmbedHost" hidden></div>
+        <div class="cp-boost-pill" id="cpBoostPill" aria-live="polite"></div>
+        <div class="cp-center-hud" id="cpCenterHud" aria-hidden="true"></div>
+        <div class="cp-click-play" id="cpClickPlay" hidden></div>
+
+        <div class="cp-overlay cp-loading" id="cpLoading" hidden>
+          <div class="cp-spinner" aria-hidden="true"></div>
+          <div class="cp-loading-text" id="cpLoadingText">正在解析视频流…</div>
+          <button type="button" class="btn-secondary cp-cancel-btn" id="cpCancelBtn">取消</button>
+        </div>
+
+        <div class="cp-overlay cp-error" id="cpError" hidden>
+          <div class="cp-error-card">
+            <h3 class="cp-error-title" id="cpErrorTitle">无法直接解析视频流</h3>
+            <p class="cp-error-msg" id="cpErrorMsg"></p>
+            <div class="cp-error-actions" id="cpErrorActions"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Control Bar -->
+      <div class="cp-bottombar" id="cpBottomBar">
+        <div class="cp-progress" id="cpProgress" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="cp-prog-tip" id="cpProgTip">00:00</div>
+          <div class="cp-prog-track">
+            <div class="cp-prog-buf" id="cpProgBuf"></div>
+            <div class="cp-prog-fill" id="cpProgFill"></div>
+            <div class="cp-prog-thumb" id="cpProgThumb"></div>
+          </div>
+        </div>
+
+        <div class="cp-controls-row">
+          <div class="cp-ctrl-left">
+            <button type="button" class="cp-ctrl-btn" id="cpPlayBtn" title="播放 / 暂停 (Space)" aria-label="播放或暂停"></button>
+            <button type="button" class="cp-ctrl-btn" id="cpRewBtn" title="快退 10 秒" aria-label="快退 10 秒"></button>
+            <button type="button" class="cp-ctrl-btn" id="cpFwdBtn" title="快进 10 秒" aria-label="快进 10 秒"></button>
+            <div class="cp-vol-wrap">
+              <button type="button" class="cp-ctrl-btn" id="cpMuteBtn" title="静音 (M)" aria-label="静音切换"></button>
+              <div class="cp-vol-slider-wrap">
+                <input type="range" id="cpVolSlider" class="cp-vol-slider" min="0" max="1" step="0.01" value="0.85" aria-label="音量">
+              </div>
+            </div>
+            <span class="cp-time" id="cpTimeDisplay">00:00 / 00:00</span>
+          </div>
+
+          <div class="cp-ctrl-right">
+            <div class="cp-pop-wrap" id="cpQualityWrap">
+              <button type="button" class="cp-pill-btn" id="cpQualityBtn" aria-haspopup="menu" title="切换清晰度">画质</button>
+              <div class="cp-popup cp-popup-up cp-quality-menu" id="cpQualityMenu" role="menu"></div>
+            </div>
+            <div class="cp-pop-wrap" id="cpSpeedWrap">
+              <button type="button" class="cp-pill-btn" id="cpSpeedBtn" aria-haspopup="menu" title="播放倍速 ([ / ])">倍速</button>
+              <div class="cp-popup cp-popup-up cp-speed-menu" id="cpSpeedMenu" role="menu"></div>
+            </div>
+            <button type="button" class="cp-ctrl-btn" id="cpPipBtn" title="画中画" aria-label="画中画"></button>
+            <button type="button" class="cp-ctrl-btn" id="cpFsBtn" title="全屏切换 (F)" aria-label="全屏切换"></button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -350,6 +421,7 @@
   <!-- Toast Rack -->
   <div class="toast-rack" id="toastRack" aria-live="polite"></div>
 
+  <script src="/static/vendor/hls.min.js" defer></script>
   <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>
