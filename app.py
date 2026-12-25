@@ -34,6 +34,13 @@ DWMWA_TEXT_COLOR = 36
 CAPTION_COLORREF = 0x000E0F11  # #110F0E -> R=17, G=15, B=14
 TEXT_COLORREF = 0x00EAEFF5     # #F5EFEA -> R=245, G=239, B=234
 
+# Win32 icon constants
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x0010
+
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -130,8 +137,47 @@ def _set_dark_titlebar_hwnd(hwnd: int) -> bool:
         return False
 
 
+def _apply_window_icon_hwnd(hwnd: int, icon_path: Path = ICON_PATH) -> bool:
+    """Apply multi-size .ico to a Windows HWND via LoadImageW + WM_SETICON."""
+    if sys.platform != "win32" or not hwnd or not icon_path.exists():
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        user32.LoadImageW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.SendMessageW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+
+        icon_str = str(icon_path)
+        h_small = user32.LoadImageW(None, icon_str, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        h_big = user32.LoadImageW(None, icon_str, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+        applied = False
+        h = ctypes.c_void_p(hwnd)
+        if h_small:
+            user32.SendMessageW(h, WM_SETICON, ICON_SMALL, h_small)
+            applied = True
+        if h_big:
+            user32.SendMessageW(h, WM_SETICON, ICON_BIG, h_big)
+            applied = True
+        return applied
+    except Exception:
+        return False
+
+
 def _apply_dark_titlebar(win, title: str, retries: int = 12) -> None:
-    """Retry briefly until the native HWND is realized, then apply dark titlebar."""
+    """Retry briefly until the native HWND is realized, then apply dark titlebar and window icon."""
     if sys.platform != "win32":
         return
     for _ in range(max(1, retries)):
@@ -139,6 +185,7 @@ def _apply_dark_titlebar(win, title: str, retries: int = 12) -> None:
         if hwnds:
             for hwnd in hwnds:
                 _set_dark_titlebar_hwnd(hwnd)
+                _apply_window_icon_hwnd(hwnd, ICON_PATH)
             return
         time.sleep(0.12)
 
@@ -173,6 +220,12 @@ def _start_embedded_server(host: str, preferred_port: int) -> tuple[ThreadingHTT
 
 
 def main() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Prism.Desktop.2")
+        except Exception:
+            pass
+
     cfg = server.load_config()
     host = os.environ.get("PRISM_HOST") or cfg.get("host") or "127.0.0.1"
     preferred_port = int(os.environ.get("PRISM_PORT") or cfg.get("port") or 8765)

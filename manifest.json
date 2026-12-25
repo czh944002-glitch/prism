@@ -5,8 +5,21 @@
   "description": "把选中的文字或地址栏输入一键交给本地 Prism 2.0 全网聚合 + 纸飞机极搜台",
   "permissions": ["contextMenus", "storage"],
   "host_permissions": ["http://127.0.0.1:8765/*", "http://localhost:8765/*"],
+  "icons": {
+    "16": "static/prism-icon-16.png",
+    "48": "static/prism-icon-48.png",
+    "128": "static/prism-icon-128.png"
+  },
   "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html", "default_title": "Prism 2.0 全网搜片" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Prism 2.0 全网搜片",
+    "default_icon": {
+      "16": "static/prism-icon-16.png",
+      "48": "static/prism-icon-48.png",
+      "128": "static/prism-icon-128.png"
+    }
+  },
   "omnibox": { "keyword": "prism" },
   "content_scripts": [
     {
