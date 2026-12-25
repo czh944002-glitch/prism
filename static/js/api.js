@@ -133,6 +133,35 @@ export async function logoutTg() {
   return r.json();
 }
 
+/**
+ * Resolves a video item URL into playable HLS/MP4同源 stream URLs via POST /api/resolve.
+ * Supports AbortSignal so closing the player or switching sources cancels in-flight requests.
+ */
+export async function resolveVideo({ url, source, uid, fallback_embed }, signal) {
+  const r = await fetch("/api/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: url || "",
+      source: source || "",
+      uid: uid || "",
+      fallback_embed: fallback_embed || "",
+    }),
+    signal,
+    cache: "no-store",
+  });
+  let data = null;
+  try {
+    data = await r.json();
+  } catch {
+    data = null;
+  }
+  if (!r.ok && (!data || typeof data !== "object")) {
+    throw new Error(`HTTP ${r.status}`);
+  }
+  return data || { ok: false, error: `解析接口响应异常 (HTTP ${r.status})` };
+}
+
 function mapLegacySort(sort) {
   switch (sort) {
     case "relevance":

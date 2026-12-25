@@ -81,6 +81,10 @@ export function createVideoCard(it, hooks) {
       ${previewUrl ? `<video class="vcard-preview" muted loop playsinline preload="none"></video>` : ""}
       <span class="vcard-badge-bl">${buildBottomLeftBadge(it)}</span>
       ${dur ? `<span class="vcard-badge-br">${esc(dur)}</span>` : ""}
+      <button type="button" class="vcard-play-btn act-play" title="桌面内置影院播放" aria-label="立即播放">
+        ${icon("play", "icon icon-sm")}
+        <span>播放</span>
+      </button>
       <div class="vcard-hover-actions${isFav ? " has-fav" : ""}">
         <button type="button" class="micro-btn act-fav${isFav ? " is-fav" : ""}" title="${isFav ? "取消收藏" : "加入收藏"}" aria-label="收藏">
           ${icon(isFav ? "starFilled" : "star", "icon icon-sm")}
@@ -159,6 +163,18 @@ export function createVideoCard(it, hooks) {
   }
 
   // Hover micro-buttons
+  const playBtn = card.querySelector(".act-play");
+  playBtn?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (video) {
+      const track = card.querySelector(".vcard-prog-track");
+      const fill = card.querySelector(".vcard-prog-fill");
+      cleanupVideoPreview(video, track, fill);
+    }
+    hooks.onPlay?.(it);
+  });
+
   const favBtn = card.querySelector(".act-fav");
   favBtn.addEventListener("click", (e) => {
     e.preventDefault();

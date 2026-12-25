@@ -1,11 +1,10 @@
-// Modals: TG JiSou Login/Config, General Settings, Inline Video Player
+// Modals: TG JiSou Login/Config & General Settings (Video Player owned by player.js)
 
-import { S, esc, safeEmbedUrl, safeUrl, store } from "./state.js";
+import { S, esc, store } from "./state.js";
 import {
   fetchConfig,
   fetchTgStatus,
   logoutTg,
-  openExternal,
   pollTgQr,
   saveConfig,
   saveTgConfig,
@@ -21,11 +20,13 @@ let hooksRef = {};
 export function initModals(hooks) {
   hooksRef = hooks || {};
 
-  // Generic modal close triggers
+  // Generic modal close triggers (skip playerModal, which is managed by player.js)
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+    if (btn.dataset.closeModal === "playerModal") return;
     btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
   });
   document.querySelectorAll(".modal-bg").forEach((bg) => {
+    if (bg.id === "playerModal") return;
     bg.addEventListener("click", (e) => {
       if (e.target === bg) closeModal(bg.id);
     });
@@ -48,37 +49,14 @@ export function initModals(hooks) {
   document.getElementById("tgLogoutBtn")?.addEventListener("click", handleLogoutTg);
 
   document.getElementById("cfgSaveBtn")?.addEventListener("click", handleSaveGeneralConfig);
-
-  // Player external link (handles pywebview open)
-  document.getElementById("playerExtLink")?.addEventListener("click", (e) => {
-    const href = e.currentTarget.getAttribute("href") || "";
-    if (window.pywebview && href && href !== "#") {
-      e.preventDefault();
-      openExternal(href);
-    }
-  });
 }
 
 export function closeModal(id) {
+  if (id === "playerModal") return;
   const modal = document.getElementById(id);
   if (!modal) return;
   modal.classList.remove("open");
 
-  if (id === "playerModal") {
-    const stage = document.getElementById("playerStage");
-    if (stage) {
-      const v = stage.querySelector("video");
-      if (v) {
-        try {
-          v.pause();
-          v.removeAttribute("src");
-          v.src = "";
-          v.load();
-        } catch {}
-      }
-      stage.innerHTML = "";
-    }
-  }
   if (id === "tgModal" && S.qrTimer) {
     clearInterval(S.qrTimer);
     S.qrTimer = null;
@@ -89,39 +67,10 @@ export function closeModal(id) {
 }
 
 export function closeTopModal() {
-  const open = [...document.querySelectorAll(".modal-bg.open")];
+  const open = [...document.querySelectorAll(".modal-bg.open")].filter((m) => m.id !== "playerModal");
   if (!open.length) return false;
   closeModal(open[open.length - 1].id);
   return true;
-}
-
-// ---------------- Inline Player Modal ----------------
-
-export function openPlayerModal(it) {
-  if (!it) return;
-  const stage = document.getElementById("playerStage");
-  const title = document.getElementById("playerTitle");
-  const ext = document.getElementById("playerExtLink");
-  if (!stage) return;
-
-  const embedUrl = safeEmbedUrl(it.embed);
-  const itemUrl = safeUrl(it.url);
-
-  if (embedUrl) {
-    stage.innerHTML = `<iframe src="${esc(embedUrl)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe>`;
-  } else if (it.preview_resolved || (it.media_proxy && it.media_proxy[0])) {
-    const src = it.preview_resolved || it.media_proxy[0];
-    stage.innerHTML = `<video src="${esc(src)}" controls autoplay loop playsinline></video>`;
-  } else {
-    openExternal(itemUrl);
-    return;
-  }
-
-  if (title) title.textContent = it.title || "";
-  if (ext) ext.href = itemUrl || "#";
-
-  document.getElementById("playerModal")?.classList.add("open");
-  document.body.classList.add("no-scroll");
 }
 
 // ---------------- TG Modal ----------------
