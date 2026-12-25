@@ -26,7 +26,7 @@ from collections import Counter
 import urllib.parse
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parent
 for _vp in (ROOT.parent / "prism-vendor", ROOT / "vendor"):
@@ -49,7 +49,7 @@ from adapters import (  # noqa: E402
     TelegramJiSouAdapter,
     _clean,
 )
-from tg_client import TelegramJiSouManager  # noqa: E402
+from tg_client import TelegramJiSouManager, mask_proxy  # noqa: E402
 from translator import AutoTranslator, JAV_CODE_RE, normalize_code  # noqa: E402
 
 DEFAULT_CONFIG = {
@@ -540,7 +540,8 @@ def search_events(qs: dict, stream: bool = True):
                 per_source[name] = rows
                 counts[name] = len(rows)
                 stats[name] = {"source": name, "source_name": label, "count": len(rows), "raw": raw,
-                               "filtered": raw - len(rows), "elapsed_ms": ms, "error": error}
+                               "filtered": raw - len(rows), "ms": ms, "elapsed_ms": ms,
+                               "ok": not error, "error": error}
                 # 首批卡片出现时就可以收藏，即使后续更高画质版本成为主卡。
                 if not offline:
                     persist_items([r.item for r in rows])
@@ -613,6 +614,7 @@ def _host_ok(url: str, ad: Adapter) -> bool:
     return any(host == h or host.endswith("." + h) for h in ad.hosts)
 
 
+_HOST = re.compile(r"([a-z0-9.-]+|\[[a-f0-9:]+\])(?::([0-9]{1,5}))?", re.I | re.ASCII)
 _ORIGIN = re.compile(
     r"https?://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?|(?:chrome|moz|edge)-extension://[a-z0-9_-]+",
     re.I | re.ASCII,
@@ -622,16 +624,44 @@ _ORIGIN = re.compile(
 class Handler(BaseHTTPRequestHandler):
     server_version = "Prism/2.0"
     protocol_version = "HTTP/1.0"
+    _authority = ""
 
     def log_message(self, fmt, *args):
         pass
 
+    def parse_request(self):
+        self._authority = ""
+        if not super().parse_request():
+            return False
+        hosts = self.headers.get_all("Host", [])
+        match = _HOST.fullmatch(hosts[0]) if len(hosts) == 1 else None
+        bound = self.server.server_address[0]
+        configured = os.environ.get("PRISM_HOST") or STATE.cfg.get("host") or "127.0.0.1"
+        allowed = {"127.0.0.1", "localhost", "::1", bound, configured.lower()}
+        if bound in ("0.0.0.0", "::"):
+            # 通配监听时只信任这条连接实际到达的本机地址，不解析请求提供的域名。
+            allowed.add(self.connection.getsockname()[0])
+        if (not match or match[1].strip("[]").lower() not in allowed
+                or (match[2] and not 1 <= int(match[2]) <= 65535)):
+            self.close_connection = True
+            self._json({"error": "host not allowed"}, 403)
+            return False
+        self._authority = hosts[0].lower()
+        return True
+
     def _origin_ok(self):
         origins = self.headers.get_all("Origin", [])
-        return not origins or (len(origins) == 1 and bool(_ORIGIN.fullmatch(origins[0])))
+        if not origins:
+            return True
+        if len(origins) != 1:
+            return False
+        origin = origins[0].lower()
+        return bool(_ORIGIN.fullmatch(origin)) or origin in (
+            "http://" + self._authority, "https://" + self._authority,
+        )
 
     def end_headers(self):
-        if self.headers.get("Origin") and self._origin_ok():
+        if self._authority and self.headers.get("Origin") and self._origin_ok():
             self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
         self.send_header("Vary", "Origin")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -705,6 +735,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/config":
                 with STATE.cfg_lock:
                     safe = json.loads(json.dumps(STATE.cfg))
+                for settings in (safe, safe.get("sources", {}).get("tg_jisou", {})):
+                    if "proxy" in settings:
+                        settings["proxy"] = mask_proxy(settings["proxy"])
                 if safe.get("sources", {}).get("tg_jisou", {}).get("api_hash"):
                     safe["sources"]["tg_jisou"]["api_hash"] = "********"
                 if safe.get("sources", {}).get("redgifs", {}).get("user_token"):
@@ -746,7 +779,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/config":
                 with STATE.cfg_lock:
                     cfg = STATE.cfg
-                    if "proxy" in body:
+                    if "proxy" in body and "********" not in (body["proxy"] or ""):
                         cfg["proxy"] = (body["proxy"] or "").strip() or None
                     if "cache_ttl" in body:
                         cfg["cache_ttl"] = max(0, int(body["cache_ttl"]))
@@ -813,7 +846,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self, relpath: str):
         path = urllib.parse.unquote(relpath)
-        if any(c in path for c in ("\\", ":", "\0")) or ".." in path.split("/"):
+        # 在任何文件系统访问前拒绝 UNC、盘符和绝对路径，避免 resolve 触发 SMB。
+        if (path.startswith("/") or PureWindowsPath(path).anchor or "\\" in path or ":" in path
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or any(unicodedata.category(c) == "Cc" for c in path)):
             return self._json({"error": "invalid path"}, 403)
         root = STATIC.resolve()
         target = (root / path).resolve()
@@ -871,10 +907,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     return
-                mime = upstream.get("Content-Type", "").split(";")[0].lower()
+                mime = upstream.get("Content-Type", "").split(";")[0].strip().lower()
                 if not mime.startswith(("video/", "audio/", "image/")) or mime == "image/svg+xml":
                     mime = "application/octet-stream"
                 if not stream:
+                    if not mime.startswith("image/"):
+                        return self._json({"error": "expected image thumbnail"}, 502)
                     limit = 10 * 1024 * 1024
                     if int(upstream.get("Content-Length") or 0) > limit:
                         return self._json({"error": "thumbnail too large"}, 413)

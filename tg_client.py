@@ -76,6 +76,11 @@ FILTER_BUTTON_HINTS: dict[str, tuple[str, ...]] = {
 NEXT_PAGE_HINTS = ("下一页", "下页", "next", "➡", "👉", "》", "»")
 
 
+def mask_proxy(proxy_url: str | None) -> str | None:
+    """隐藏带认证信息的代理，包括未写协议前缀的地址。"""
+    return "********" if "@" in (proxy_url or "") else proxy_url
+
+
 def _parse_proxy(proxy_url: str | None):
     raw = (proxy_url or "").strip() or default_proxy()
     if not raw or not HAS_TELETHON:
@@ -390,7 +395,7 @@ class TelegramJiSouManager:
             "api_id": tcfg["api_id"] or "",
             "api_hash_set": bool(tcfg["api_hash"]),
             "bots": tcfg["bots"] or ["kuai", "jisou"],
-            "proxy": tcfg["proxy"],
+            "proxy": mask_proxy(tcfg["proxy"]),
             "authorized": False,
             "user": None,
             "hot_tags": self._last_hot[:20],
@@ -441,7 +446,7 @@ class TelegramJiSouManager:
             else:
                 bots = ["kuai", "jisou"]
             tg["bots"] = bots or ["kuai", "jisou"]
-        if "proxy" in data:
+        if "proxy" in data and "********" not in (data["proxy"] or ""):
             tg["proxy"] = str(data["proxy"] or "").strip()
         self._save_cfg(cfg)
         return self.status()
