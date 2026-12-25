@@ -230,12 +230,24 @@ def _normal(text: str) -> str:
     return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", text).casefold()).strip()
 
 
+def _alias_pattern(alias: str) -> re.Pattern | None:
+    term = _normal(alias)
+    if not term:
+        return None
+    pat = re.escape(term)
+    if term.isascii():
+        pat = r"(?<![a-z0-9])" + pat + r"(?![a-z0-9])"
+    return re.compile(pat)
+
+
 def _term_pattern(group: list[str]) -> re.Pattern:
     parts = []
-    for alias in group:
+    seen = set()
+    for alias in sorted(group, key=len, reverse=True):
         term = _normal(alias)
-        if not term:
+        if not term or term in seen:
             continue
+        seen.add(term)
         pat = re.escape(term)
         if term.isascii():
             pat = r"(?<![a-z0-9])" + pat + r"(?![a-z0-9])"
@@ -243,7 +255,50 @@ def _term_pattern(group: list[str]) -> re.Pattern:
     return re.compile("|".join(parts) or r"(?!)")
 
 
-_SUB = re.compile(r"中字|中文(?:字|硬|软)幕|chinese sub(?:title)?s?\b", re.I)
+def _compile_matchers(intent: dict) -> list[dict]:
+    terms = intent.get("terms") or []
+    metas = intent.get("term_meta") or []
+    matchers = []
+    for idx, group in enumerate(terms):
+        meta = metas[idx] if idx < len(metas) else {
+            "orig": group[0] if group else "",
+            "zh_tw": [],
+            "ja": [],
+            "en": group[1:] if len(group) > 1 else [],
+            "is_name": bool(group and (group[0] in intent.get("names", []) or group[0].startswith("@"))),
+        }
+        typed: list[tuple[str, str, re.Pattern]] = []
+        seen_norm: set[str] = set()
+
+        def add_alias(lang: str, alias: str):
+            norm = _normal(alias)
+            if not norm or norm in seen_norm:
+                return
+            pat = _alias_pattern(alias)
+            if pat:
+                seen_norm.add(norm)
+                typed.append((lang, alias, pat))
+
+        add_alias("orig", meta.get("orig") or (group[0] if group else ""))
+        for a in meta.get("ja") or []:
+            add_alias("ja", a)
+        for a in meta.get("zh_tw") or []:
+            add_alias("zh_tw", a)
+        for a in meta.get("en") or []:
+            add_alias("en", a)
+        for a in group:
+            add_alias("orig", a)
+        matchers.append({
+            "combined": _term_pattern(group),
+            "typed": typed,
+            "orig": meta.get("orig") or (group[0] if group else ""),
+            "is_name": bool(meta.get("is_name")),
+        })
+    return matchers
+
+
+_SUB = re.compile(r"中字|中文(?:字|硬|软)幕|中国語字幕|chinese sub(?:title)?s?\b", re.I)
+_CJK_KANA_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 _QUALITY = re.compile(r"\b(4k|uhd|2160p|1080p|720p|480p|fhd|hd)\b", re.I)
 _RESOLUTION = {"4k": 2160, "uhd": 2160, "2160p": 2160, "1080p": 1080, "fhd": 1080,
                "720p": 720, "hd": 720, "480p": 480}
@@ -261,42 +316,89 @@ class Candidate:
     reason: str
 
 
-def _candidate(it: Item, rank: int, quality: float, intent: dict, patterns: list,
-               strict: bool) -> Candidate | None:
+def _format_match_reason(code_hit: str, hits: list[tuple[str, str]], total_terms: int, has_patterns: bool) -> str:
+    if code_hit:
+        extra = [lbl for _, lbl in hits]
+        suffix = (" · " + " · ".join(extra)) if extra else ""
+        return f"命中 番号 {code_hit}{suffix}"
+    if not hits:
+        return "兜底结果" if has_patterns else "站内推荐"
+    langs = {lang for lang, _ in hits}
+    labels = [lbl for _, lbl in hits]
+    joined = " · ".join(labels)
+    full = total_terms >= 2 and len(hits) >= total_terms
+    if full:
+        if "ja" in langs:
+            return f"全词命中(含日文): {joined}"
+        if "zh_tw" in langs:
+            return f"全词命中(含繁体): {joined}"
+        if "en" in langs:
+            return f"全词命中(含英文): {joined}"
+        return f"全词命中: {joined}"
+    if "ja" in langs:
+        return f"命中日文: {joined}"
+    if "zh_tw" in langs:
+        return f"命中繁体: {joined}"
+    if "en" in langs:
+        return f"命中英文: {joined}"
+    return f"命中: {joined}"
+
+
+def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list,
+               strict: bool, zone: str = "all") -> Candidate | None:
     it.title = _clean(it.title)
     tags = " ".join(it.tags)
     fields = [it.title, it.author or "", tags, it.snippet or ""]
     if any(BLOCKED_RE.search(f) for f in fields):
         return None
     title, author, labels, snippet = map(_normal, fields)
+    primary_blob = f"{title} {author} {labels}"
     evidence = " | ".join([it.title, *it.tags, it.quality or "", it.id if it.category == "jav" else ""])
     evidence = unicodedata.normalize("NFKC", evidence)
     sub = bool(_SUB.search(evidence))
     resolutions = [_RESOLUTION[m[0].lower()] for m in _QUALITY.finditer(evidence)]
     code = normalize_code(intent["code"])
-    tf = {}
-    reasons = []
+    tf: dict[int, float] = {}
+    hits: list[tuple[str, str]] = []
+    code_hit = ""
     if code:
         codes = {normalize_code(m[0]) for m in JAV_CODE_RE.finditer(evidence + " | " + unicodedata.normalize("NFKC", fields[3]))}
         if code not in codes:
             return None
         tf[0] = 3.0
-        reasons.append("番号 " + intent["code"])
-    for idx, pattern in enumerate(patterns):
+        code_hit = intent["code"]
+
+    for idx, matcher in enumerate(matchers):
         if code and idx == 0:
             continue
-        term = intent["terms"][idx][0]
-        freq = (2 * len(pattern.findall(title)) + 3 * len(pattern.findall(author))
-                + len(pattern.findall(labels)) + 0.5 * len(pattern.findall(snippet)))
+        pattern = matcher["combined"]
+        term = matcher["orig"]
+        freq = (2.0 * len(pattern.findall(title)) + 3.0 * len(pattern.findall(author))
+                + 1.0 * len(pattern.findall(labels)) + 0.5 * len(pattern.findall(snippet)))
+        matched_lang, matched_alias = "", ""
+        if freq:
+            for lang, alias, pat in matcher["typed"]:
+                if pat.search(primary_blob):
+                    matched_lang, matched_alias = lang, alias
+                    break
+            if not matched_alias:
+                for lang, alias, pat in matcher["typed"]:
+                    if pat.search(snippet):
+                        matched_lang, matched_alias = lang, alias
+                        break
         if sub and term in ("中字", "中文字幕"):
-            freq = max(1, freq)
+            freq = max(1.0, freq)
+            if not matched_alias:
+                matched_lang, matched_alias = "orig", term
         if freq:
             tf[idx] = freq
-            reasons.append(term)
-        elif strict and (term in intent["names"] or term.startswith("@")):
+            hits.append((matched_lang or "orig", matched_alias or term))
+        elif strict and (matcher["is_name"] or term in intent.get("names", []) or term.startswith("@")):
             return None
-    if strict and intent["type"] != "empty" and not tf:
-        return None
+
+    if intent["type"] != "empty" and not tf:
+        if strict or zone == "jav":
+            return None
 
     # 普通标题中的 "part 12"、"HD 1080" 等不能作为跨源番号。
     if not code:
@@ -308,18 +410,25 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, patterns: list
     key = "title:" + canonical if canonical else it.uid
     if code:
         key = "code:" + code
-    reason = "命中 " + " · ".join(reasons) if reasons else ("兜底结果" if patterns else "站内推荐")
-    length = max(1, len((title + " " + labels + " " + snippet).split()))
+    reason = _format_match_reason(code_hit, hits, len(matchers), bool(matchers))
+    text_blob = f"{title} {labels} {snippet}"
+    cjk_units = len(_CJK_KANA_RE.findall(text_blob)) // 2
+    length = max(1, len(text_blob.split()) + cjk_units)
     return Candidate(it, key, tf, length, quality / (60 + rank), sub,
                      max([it.height or 0, *resolutions]), reason)
 
 
 def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: str,
-                intent: dict) -> tuple[list[dict], int]:
+                intent: dict, zone: str = "all") -> tuple[list[dict], int]:
     assert STATE
     rows = [row for n in names for row in per_source.get(n, [])]
     if not rows:
         return [], 0
+    # 专区强相关：专区检索存在有效命中时，彻底过滤 0 命中噪音结果
+    if zone != "all" and intent.get("type") != "empty":
+        matched_rows = [r for r in rows if r.terms]
+        if matched_rows:
+            rows = matched_rows
     groups = {}
     df = Counter()
     for row in rows:
@@ -327,7 +436,7 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
         df.update(row.terms.keys())
     avg = sum(r.length for r in rows) / len(rows)
     idf = {t: math.log1p((len(rows) - count + .5) / (count + .5)) for t, count in df.items()}
-    term_count = len(intent["terms"])
+    term_count = max(1, len(intent["terms"]))
 
     def relevance(r):
         if not r.terms:
@@ -434,11 +543,37 @@ _CODE_SOURCES = {"noodlemag", "pornhub", "xvideos", "xnxx", "xhamster", "eporner
                  "web_search", "web_video"}
 
 
+def _explicit_category(qs: dict) -> str:
+    for key in ("category", "cat"):
+        val = (qs.get(key) or "").strip().lower()
+        if val and val != "all":
+            return val
+    return "all"
+
+
+def _detect_zone(qs: dict, adapters: dict[str, Adapter]) -> str:
+    cat = _explicit_category(qs)
+    if cat != "all":
+        return cat
+    selected = [n.strip() for n in qs.get("sources", "").split(",") if n.strip() and n.strip() != "all"]
+    valid = [n for n in selected if n in adapters]
+    if valid:
+        cats = {adapters[n].category for n in valid}
+        if len(cats) == 1:
+            return next(iter(cats))
+    enabled = [n for n in adapters if is_enabled(n)]
+    if enabled:
+        cats = {adapters[n].category for n in enabled}
+        if len(cats) == 1:
+            return next(iter(cats))
+    return "all"
+
+
 def _sources(qs, intent):
     assert STATE
     adapters = STATE.adapters
     enabled = [n for n in adapters if is_enabled(n)]
-    category = (qs.get("cat") or qs.get("category") or "all").strip().lower()
+    category = _explicit_category(qs)
     selected = {n.strip() for n in qs.get("sources", "").split(",") if n.strip()}
     if selected == {"all"}:
         selected.clear()
@@ -479,17 +614,19 @@ def search_events(qs: dict, stream: bool = True):
     strict = qs.get("strict", "1") not in ("0", "false", "off")
     offline = qs.get("offline") == "1"
     auto = str(qs.get("auto_translate", STATE.cfg.get("auto_translate", True))).lower() not in ("0", "false", "off")
-    tr = STATE.translator.expand_query(query, enabled=auto)
+    adapters = STATE.adapters
+    zone = _detect_zone(qs, adapters)
+    need_ja = zone in ("jav", "anime3d")
+    tr = STATE.translator.expand_query(query, enabled=auto, need_ja=need_ja)
     intent = tr["intent"]
     names = _sources(qs, intent)
-    adapters = STATE.adapters
-    meta = {"q": query, "intent": intent, "tr": tr, "total_sources": len(names), "planned_sources": names}
+    meta = {"q": query, "zone": zone, "intent": intent, "tr": tr, "total_sources": len(names), "planned_sources": names}
     yield "meta", meta
 
     tg_filter = (qs.get("tg_type") or qs.get("tg_filter") or "").strip().lower()
     tg_pages = _number(qs, "tg_pages", 5)
-    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages}
-    key = (query, page, sort, tg_filter, tg_pages, auto, strict, tuple(names))
+    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages, "tr": tr, "zone": zone}
+    key = (query, page, sort, tg_filter, tg_pages, auto, strict, zone, tuple(names))
     ttl = float(STATE.cfg.get("cache_ttl", 300) or 0)
     cacheable = ttl > 0 and not offline and bool(names)
     if cacheable and qs.get("fresh") != "1":
@@ -499,7 +636,7 @@ def search_events(qs: dict, stream: bool = True):
             yield "done", {**hit[1], "cached": True, "elapsed_ms": elapsed()}
             return
 
-    patterns = [_term_pattern(g) for g in intent["terms"]]
+    matchers = _compile_matchers(intent)
     per_source, stats = {}, {}
     errors = [] if names else ["没有启用任何源"]
     counts = {n: 0 for n in names}
@@ -512,20 +649,22 @@ def search_events(qs: dict, stream: bool = True):
     def collect(name):
         ad = adapters[name]
         t0 = time.monotonic()
-        term = STATE.translator.query_for_source(name, tr)
-        raw = local.get(name, []) if offline else ad.search(term, page, adapter_sort, extra) or []
+        alt_queries = STATE.translator.queries_for_source(name, tr, zone=zone)
+        term = alt_queries[0] if alt_queries else tr["orig"]
+        src_extra = {**extra, "alt_queries": alt_queries}
+        raw = local.get(name, []) if offline else ad.search(term, page, adapter_sort, src_extra) or []
         rows, seen = [], set()
         for rank, it in enumerate(raw, 1):
             if not it or it.uid in seen:
                 continue
             seen.add(it.uid)
-            candidate = _candidate(it, rank, ad.quality, intent, patterns, strict)
+            candidate = _candidate(it, rank, ad.quality, intent, matchers, strict, zone=zone)
             if candidate:
                 rows.append(candidate)
         return rows, len(raw), int((time.monotonic() - t0) * 1000)
 
     def snapshot():
-        items, count = merge_items(per_source, names, canonical, intent)
+        items, count = merge_items(per_source, names, canonical, intent, zone=zone)
         return {"items": items, "total": len(items), "dedup_count": count}
 
     futures = {_SEARCH_POOL.submit(collect, n): n for n in names}
@@ -898,6 +1037,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(STATE.tg.submit_2fa(str(body.get("password") or "")))
             if path == "/api/tg/logout":
                 return self._json(STATE.tg.logout())
+            if path == "/api/translate/batch":
+                texts = body.get("texts") if isinstance(body, dict) else None
+                if not isinstance(texts, list):
+                    return self._json({"ok": False, "error": "texts must be a list"}, 400)
+                tl = str(body.get("tl") or "zh-CN").strip()[:20] or "zh-CN"
+                clipped = [str(t or "").strip()[:240] for t in texts[:30]]
+                translations = STATE.translator.translate_batch(clipped, tl=tl)
+                return self._json({"ok": True, "tl": tl, "translations": translations})
             if path == "/api/open":
                 u = str(body.get("url") or "").strip()
                 if not re.match(r"^(?:https?://|tg://)", u, re.I):

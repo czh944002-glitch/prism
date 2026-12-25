@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from translator import JAV_CODE_RE
+from translator import CJK_RE, JAV_CODE_RE
 
 try:
     from curl_cffi import requests as cffi_requests
@@ -411,6 +411,49 @@ class Adapter:
     def asset_headers(self) -> dict:
         ref = self.referer()
         return {"Referer": ref} if ref else {}
+
+    def _multi_search(
+        self,
+        q: str,
+        page: int,
+        extra: dict | None,
+        fetch_fn,
+        min_results: int = 6,
+        max_queries: int = 2,
+    ) -> list[Item]:
+        """按候选词顺序检索；仅在首页且主词结果偏少时低成本补充一次并按 uid 去重。"""
+        raw_queries = list((extra or {}).get("alt_queries") or [])
+        if not raw_queries:
+            raw_queries = [q]
+        queries: list[str] = []
+        seen_q: set[str] = set()
+        for cand in raw_queries:
+            c = (cand or "").strip()
+            if c and c.casefold() not in seen_q:
+                seen_q.add(c.casefold())
+                queries.append(c)
+        if not queries:
+            queries = [(q or "").strip()]
+
+        limit = 1 if page > 1 else max(1, max_queries)
+        out: list[Item] = []
+        seen_uid: set[str] = set()
+        last_err: Exception | None = None
+        for idx, cand in enumerate(queries[:limit]):
+            if idx > 0 and len(out) >= min_results:
+                break
+            try:
+                batch = fetch_fn(cand, page) or []
+            except Exception as exc:
+                last_err = exc
+                continue
+            for it in batch:
+                if it and it.uid not in seen_uid:
+                    seen_uid.add(it.uid)
+                    out.append(it)
+        if not out and last_err is not None:
+            raise last_err
+        return out
 
 
 # =========================================================================== #
@@ -895,10 +938,10 @@ class MissAVAdapter(Adapter):
     def referer(self) -> str:
         return "https://missav.live/"
 
-    def search(self, q, page, sort, extra=None):
+    def _search_once(self, q: str, page: int, lang: str = "cn") -> list[Item]:
         q = (q or "").strip() or "中文"
         self.limiter.throttle(self.name, self.interval)
-        url = "https://missav.live/cn/search/" + urllib.parse.quote(q, safe="")
+        url = f"https://missav.live/{lang}/search/" + urllib.parse.quote(q, safe="")
         params = {"page": page} if page > 1 else None
         txt = self.http.get_text(url, params=params)
         starts = [m.start() for m in re.finditer(r'class="thumbnail group"', txt)]
@@ -910,27 +953,79 @@ class MissAVAdapter(Adapter):
             if not href:
                 continue
             code = href.rstrip("/").rsplit("/", 1)[-1]
-            if not code or code in seen:
+            if not code or "{" in code or code in seen:
                 continue
             seen.add(code)
             title = _first(r'<img[^>]*alt="([^"]+)"', b) or _first(r'class="text-secondary[^"]*"[^>]*>(.*?)</a>', b)
+            clean_title = _clean(_strip_tags(title))
+            if clean_title == "item.title":
+                continue
             thumb = _first(r'<img[^>]*data-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
             prev = _first(r'<video[^>]*data-src="(https?://[^"]+)"', b)
             dur = _parse_duration(_first(r'bg-gray-800[^>]*>\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<', b))
             match = JAV_CODE_RE.search(code)
             tags = [match[0].upper()] if match else []
             quality = ""
-            if "中文字幕" in b:
+            if "中文字幕" in b or "中国語字幕" in b or "chinese-subtitle" in href.lower():
                 tags.append("中文字幕")
                 quality = "中字"
-            if "无码" in title or "無碼" in title or "uncensored" in code.lower():
+            if "无码" in clean_title or "無碼" in clean_title or "無修正" in clean_title or "uncensored" in code.lower():
                 tags.append("无码")
             out.append(Item(
                 uid="missav:" + code, source=self.name, id=code, category=self.category,
-                title=_clean(_strip_tags(title)) or code.upper(), url=href,
+                title=clean_title or code.upper(), url=href,
                 media=[_unescape(prev)] if prev else [], thumb=_unescape(thumb),
                 duration=dur, tags=tags, quality=quality,
             ))
+        return out
+
+    def search(self, q, page, sort, extra=None):
+        tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
+        intent = (tr or {}).get("intent") or {}
+        orig = (tr or {}).get("orig") or (q or "").strip()
+        ja = ((tr or {}).get("ja") or "").strip()
+        zh_tw = ((tr or {}).get("zh_tw") or "").strip()
+
+        # 番号、非中文或翻页：保持单次精准请求
+        if intent.get("code") or not CJK_RE.search(orig) or page > 1:
+            return self._search_once(q, page, lang="cn")
+
+        # 中文非番号：优先 /ja/ 获取未经机翻扭曲的原始日文标题与女优名；不足时补充 /cn/ 覆盖中字与繁简标题
+        plan: list[tuple[str, str]] = []
+        if ja:
+            plan.append(("ja", ja))
+        cn_q = orig or zh_tw
+        if cn_q:
+            plan.append(("cn", cn_q))
+        elif zh_tw:
+            plan.append(("cn", zh_tw))
+        if not plan:
+            return self._search_once(q, page, lang="cn")
+
+        out: list[Item] = []
+        by_uid: dict[str, Item] = {}
+        last_err: Exception | None = None
+        for idx, (lang, term) in enumerate(plan[:2]):
+            if idx > 0 and len(out) >= 8:
+                break
+            try:
+                batch = self._search_once(term, page, lang=lang)
+            except Exception as exc:
+                last_err = exc
+                continue
+            for it in batch:
+                if it.uid in by_uid:
+                    # 若 /cn/ 补充到中文字幕标记，合并保留
+                    existing = by_uid[it.uid]
+                    if it.quality == "中字" and not existing.quality:
+                        existing.quality = "中字"
+                        if "中文字幕" not in existing.tags:
+                            existing.tags.append("中文字幕")
+                    continue
+                by_uid[it.uid] = it
+                out.append(it)
+        if not out and last_err is not None:
+            raise last_err
         return out
 
 
@@ -945,7 +1040,7 @@ class NetflavAdapter(Adapter):
     def referer(self) -> str:
         return "https://netflav.com/"
 
-    def search(self, q, page, sort, extra=None):
+    def _search_once(self, q: str, page: int) -> list[Item]:
         q = (q or "").strip() or "cosplay"
         self.limiter.throttle(self.name, self.interval)
         txt = self.http.get_text("https://netflav.com/search", params={"type": "title", "keyword": q, "page": page})
@@ -971,15 +1066,34 @@ class NetflavAdapter(Adapter):
             tags = [code] if code else []
             if doc.get("subtitled"):
                 tags.append("中文字幕")
+            actors_clean: list[str] = []
+            seen_act: set[str] = set()
+            for raw_act in (doc.get("actors") or []):
+                name = re.sub(r"^(?:jp|zh|en):", "", str(raw_act or "").strip(), flags=re.I).strip()
+                if name and name.casefold() not in seen_act:
+                    seen_act.add(name.casefold())
+                    actors_clean.append(name)
+            if actors_clean:
+                tags.extend(actors_clean[:6])
+            extra_titles = []
+            for field_name in ("title_zh", "title_en"):
+                val = _clean(doc.get(field_name) or "")
+                if val and val != title and val not in extra_titles:
+                    extra_titles.append(val)
             out.append(Item(
                 uid="netflav:" + vid, source=self.name, id=vid, category=self.category,
                 title=title, url=f"https://netflav.com/video?id={vid}",
                 thumb=_unescape(thumb), tags=tags,
+                author=" / ".join(actors_clean[:2]) if actors_clean else None,
+                snippet=" | ".join(extra_titles)[:300],
                 views=_to_int(doc.get("views")),
                 created=_parse_time(doc.get("sourceDate") or doc.get("createdAt")),
                 quality="中字" if doc.get("subtitled") else "",
             ))
         return out
+
+    def search(self, q, page, sort, extra=None):
+        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=2)
 
 
 class JavHDAdapter(Adapter):
@@ -993,7 +1107,7 @@ class JavHDAdapter(Adapter):
     def referer(self) -> str:
         return "https://www.javhdporn.net/"
 
-    def search(self, q, page, sort, extra=None):
+    def _search_once(self, q: str, page: int) -> list[Item]:
         q = (q or "").strip() or "cosplay"
         self.limiter.throttle(self.name, self.interval)
         slug = urllib.parse.quote(q, safe="")
@@ -1020,6 +1134,9 @@ class JavHDAdapter(Adapter):
             ))
         return out
 
+    def search(self, q, page, sort, extra=None):
+        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=2)
+
 
 class JavGGAdapter(Adapter):
     name = "javgg"
@@ -1032,7 +1149,7 @@ class JavGGAdapter(Adapter):
     def referer(self) -> str:
         return "https://javgg.net/"
 
-    def search(self, q, page, sort, extra=None):
+    def _search_once(self, q: str, page: int) -> list[Item]:
         q = (q or "").strip() or "cosplay"
         self.limiter.throttle(self.name, self.interval)
         url = f"https://javgg.net/page/{page}/" if page > 1 else "https://javgg.net/"
@@ -1050,12 +1167,17 @@ class JavGGAdapter(Adapter):
             title = _first(r'class="title"[^>]*><a[^>]*>([^<]+)<', b) or _first(r'alt="([^"]+)"', b)
             thumb = _first(r'<img[^>]*src="(https?://[^"]+)"', b)
             studio = _clean(_first(r'<span class="year">([^<]+)<', b))
+            snippet = _clean(_strip_tags(_first(r'class="contenido"[^>]*>(.*?)</div>', b)))[:320]
             out.append(Item(
                 uid="javgg:" + slug, source=self.name, id=slug, category=self.category,
                 title=_clean(title), url=href, thumb=_unescape(thumb),
-                author=studio or None, quality="降码" if "reduce" in slug.lower() else "",
+                author=studio or None, snippet=snippet,
+                quality="降码" if "reduce" in slug.lower() else "",
             ))
         return out
+
+    def search(self, q, page, sort, extra=None):
+        return self._multi_search(q, page, extra, self._search_once, min_results=6, max_queries=2)
 
 
 # =========================================================================== #
@@ -1361,7 +1483,7 @@ class IwaraAdapter(Adapter):
     def referer(self) -> str:
         return "https://www.iwara.tv/"
 
-    def search(self, q, page, sort, extra=None):
+    def _search_once(self, q: str, page: int, sort: str) -> list[Item]:
         q = (q or "").strip()
         self.limiter.throttle(self.name, self.interval)
         if q:
@@ -1406,6 +1528,13 @@ class IwaraAdapter(Adapter):
                 tags=tags, quality="3D",
             ))
         return out
+
+    def search(self, q, page, sort, extra=None):
+        if not (q or "").strip():
+            return self._search_once("", page, sort)
+        return self._multi_search(
+            q, page, extra, lambda qq, p: self._search_once(qq, p, sort), min_results=8, max_queries=2
+        )
 
 
 class Rule34VideoAdapter(Adapter):
