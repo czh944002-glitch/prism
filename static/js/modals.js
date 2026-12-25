@@ -1,6 +1,6 @@
 // Modals: TG JiSou Login/Config, General Settings, Inline Video Player
 
-import { S, esc, store } from "./state.js";
+import { S, esc, safeEmbedUrl, safeUrl, store } from "./state.js";
 import {
   fetchConfig,
   fetchTgStatus,
@@ -104,18 +104,21 @@ export function openPlayerModal(it) {
   const ext = document.getElementById("playerExtLink");
   if (!stage) return;
 
-  if (it.embed) {
-    stage.innerHTML = `<iframe src="${esc(it.embed)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe>`;
+  const embedUrl = safeEmbedUrl(it.embed);
+  const itemUrl = safeUrl(it.url);
+
+  if (embedUrl) {
+    stage.innerHTML = `<iframe src="${esc(embedUrl)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer"></iframe>`;
   } else if (it.preview_resolved || (it.media_proxy && it.media_proxy[0])) {
     const src = it.preview_resolved || it.media_proxy[0];
     stage.innerHTML = `<video src="${esc(src)}" controls autoplay loop playsinline></video>`;
   } else {
-    openExternal(it.url);
+    openExternal(itemUrl);
     return;
   }
 
   if (title) title.textContent = it.title || "";
-  if (ext) ext.href = it.url || "#";
+  if (ext) ext.href = itemUrl || "#";
 
   document.getElementById("playerModal")?.classList.add("open");
   document.body.classList.add("no-scroll");
@@ -374,18 +377,12 @@ async function handleSaveGeneralConfig() {
   S.strict = document.getElementById("cfgStrict").checked;
   store.setStrict(S.strict);
 
-  const enabledSources = {};
-  for (const s of S.allSources) {
-    enabledSources[s.name] = S.selectedSources.has(s.name);
-  }
-
   try {
     const d = await saveConfig({
       proxy: document.getElementById("cfgProxy").value.trim(),
       cache_ttl: Number(document.getElementById("cfgTtl").value || 300),
       redgifs_token: document.getElementById("cfgRedgifs").value.trim(),
       tg_channels: document.getElementById("cfgTgChannels").value.trim(),
-      enabled_sources: enabledSources,
     });
     if (msg) {
       msg.className = "form-msg " + (d.error ? "err" : "ok");
