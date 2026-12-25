@@ -7,6 +7,7 @@ r"""Prism 2.0 独立桌面小应用（Edge WebView2 原生窗口，自动内嵌�
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import socket
@@ -24,6 +25,15 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT.parent / "prism-data" / "webview"
 ICON_PATH = ROOT / "static" / "prism.ico"
 
+# Warm Obsidian canvas background (#110F0E) & matching Win11 DWM caption COLORREF (0x00BBGGRR)
+WARM_BG_HEX = "#110F0E"
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
+CAPTION_COLORREF = 0x000E0F11  # #110F0E -> R=17, G=15, B=14
+TEXT_COLORREF = 0x00EAEFF5     # #F5EFEA -> R=245, G=239, B=234
+
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -32,6 +42,105 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(DATA_DIR))
 
 import server  # noqa: E402
+
+
+def _collect_window_hwnds(win, title: str) -> list[int]:
+    """Collect native HWND(s) for the pywebview window on Windows."""
+    hwnds: list[int] = []
+    try:
+        native = getattr(win, "native", None)
+        handle = getattr(native, "Handle", None) if native is not None else None
+        if handle is not None:
+            for meth in ("ToInt64", "ToInt32"):
+                fn = getattr(handle, meth, None)
+                if callable(fn):
+                    val = int(fn())
+                    if val:
+                        hwnds.append(val)
+                        break
+            else:
+                val = int(handle)
+                if val:
+                    hwnds.append(val)
+    except Exception:
+        pass
+
+    if not hwnds and sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.FindWindowW(None, title) or 0)
+            if hwnd:
+                hwnds.append(hwnd)
+        except Exception:
+            pass
+
+    if not hwnds and sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32
+            cur_pid = os.getpid()
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+            def _cb(h, _lparam):
+                pid = ctypes.c_ulong(0)
+                user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                if pid.value == cur_pid and user32.IsWindowVisible(h):
+                    hwnds.append(int(h))
+                return True
+
+            user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        except Exception:
+            pass
+
+    # Deduplicate preserving order
+    seen: set[int] = set()
+    uniq: list[int] = []
+    for h in hwnds:
+        if h and h not in seen:
+            seen.add(h)
+            uniq.append(h)
+    return uniq
+
+
+def _set_dark_titlebar_hwnd(hwnd: int) -> bool:
+    """Apply DWM dark titlebar & Warm Obsidian caption color to a Windows HWND."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        h = ctypes.c_void_p(hwnd)
+        dark = ctypes.c_int(1)
+        rc = dwmapi.DwmSetWindowAttribute(
+            h, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark), ctypes.sizeof(dark)
+        )
+        if rc != 0:
+            dwmapi.DwmSetWindowAttribute(
+                h, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ctypes.byref(dark), ctypes.sizeof(dark)
+            )
+        # Windows 11+: tint titlebar directly to #110F0E & warm off-white title text
+        cap = ctypes.c_uint32(CAPTION_COLORREF)
+        dwmapi.DwmSetWindowAttribute(
+            h, DWMWA_CAPTION_COLOR, ctypes.byref(cap), ctypes.sizeof(cap)
+        )
+        txt = ctypes.c_uint32(TEXT_COLORREF)
+        dwmapi.DwmSetWindowAttribute(
+            h, DWMWA_TEXT_COLOR, ctypes.byref(txt), ctypes.sizeof(txt)
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _apply_dark_titlebar(win, title: str, retries: int = 12) -> None:
+    """Retry briefly until the native HWND is realized, then apply dark titlebar."""
+    if sys.platform != "win32":
+        return
+    for _ in range(max(1, retries)):
+        hwnds = _collect_window_hwnds(win, title)
+        if hwnds:
+            for hwnd in hwnds:
+                _set_dark_titlebar_hwnd(hwnd)
+            return
+        time.sleep(0.12)
 
 
 def _probe_prism_v2(host: str, port: int) -> bool:
@@ -93,15 +202,25 @@ def main() -> None:
                 srv.server_close()
         return
 
+    title = "Prism 2.0 — 全网聚合 & 纸飞机极搜"
     win = webview.create_window(
-        title="Prism 2.0 — 全网搜片 & 纸飞机极搜",
+        title=title,
         url=url,
         width=1380,
         height=880,
         min_size=(940, 600),
-        background_color="#0b0c10",
+        background_color=WARM_BG_HEX,
         text_select=True,
     )
+
+    if sys.platform == "win32":
+        try:
+            win.events.shown += lambda: _apply_dark_titlebar(win, title, retries=3)
+        except Exception:
+            pass
+
+    def _on_start() -> None:
+        _apply_dark_titlebar(win, title, retries=20)
 
     try:
         kwargs = {
@@ -110,7 +229,7 @@ def main() -> None:
         }
         if ICON_PATH.exists():
             kwargs["icon"] = str(ICON_PATH)
-        webview.start(**kwargs)
+        webview.start(_on_start, **kwargs)
     finally:
         if srv is not None:
             try:

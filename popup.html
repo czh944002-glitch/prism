@@ -2,39 +2,272 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="dark">
 <style>
-  body { margin: 0; width: 320px; background: #0b0c10; color: #eaecf5; font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", sans-serif; }
-  .box { padding: 14px; }
-  .brand { font-weight: 800; font-size: 16px; margin-bottom: 10px; background: linear-gradient(90deg, #ff3d7f, #6f5cff, #2aabee); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  input { width: 100%; box-sizing: border-box; background: #161923; border: 1px solid #252a3a; color: #eaecf5; border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none; }
-  input:focus { border-color: #ff3d7f; }
-  .cats { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-  .c { border: 1px solid #252a3a; background: #161923; color: #8d94ad; border-radius: 999px; padding: 2px 9px; font-size: 11px; cursor: pointer; }
-  .c.on { color: #fff; border-color: #ff3d7f; background: rgba(255,61,127,.18); }
-  .c[data-cat="telegram"].on { border-color: #2aabee; background: rgba(42,171,238,.22); }
-  .row { margin-top: 8px; }
-  .hint { color: #8d94ad; font-size: 11px; margin-top: 6px; line-height: 1.45; }
-  .st { margin-top: 9px; font-size: 12px; color: #8d94ad; }
-  .st.on { color: #43d17a; }
-  .st.off { color: #ff6b6b; }
+  :root {
+    --bg-canvas: #110F0E;
+    --bg-surface: #1A1715;
+    --bg-hover: #231F1C;
+    --border-subtle: rgba(255, 240, 224, 0.08);
+    --border-hover: rgba(255, 232, 208, 0.16);
+    --text-primary: #F5EFEA;
+    --text-secondary: #A89F96;
+    --text-muted: #736A62;
+    --accent: #E58A3C;
+    --accent-hover: #F2A45A;
+    --accent-soft: rgba(229, 138, 60, 0.14);
+    --accent-border: rgba(229, 138, 60, 0.30);
+    --ok: #34D399;
+    --err: #E06C65;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 348px;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .box { padding: 14px 15px 13px; }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14.5px;
+    letter-spacing: 0.03em;
+    color: var(--text-primary);
+  }
+  .brand-ver {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: 999px;
+    padding: 0 6px;
+    line-height: 1.5;
+  }
+  .open-home {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: all 130ms ease;
+  }
+  .open-home:hover {
+    border-color: var(--border-hover);
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+  .search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    padding: 0 4px 0 11px;
+    transition: border-color 130ms ease, box-shadow 130ms ease;
+  }
+  .search-wrap:focus-within {
+    border-color: var(--accent-border);
+    box-shadow: 0 0 0 3px rgba(229, 138, 60, 0.12);
+  }
+  .search-ico { color: var(--text-muted); display: inline-flex; flex-shrink: 0; }
+  .search-wrap:focus-within .search-ico { color: var(--accent); }
+  #q {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 13px;
+  }
+  #q::placeholder { color: var(--text-muted); }
+  .go-btn {
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #16110D;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 130ms ease;
+  }
+  .go-btn:hover { background: var(--accent-hover); }
+
+  .cats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 10px;
+  }
+  .c {
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 130ms ease;
+  }
+  .c:hover {
+    border-color: var(--border-hover);
+    color: var(--text-primary);
+  }
+  .c.on {
+    color: var(--accent-hover);
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+
+  .base-row {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .base-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  #base {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    border-radius: 7px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    outline: none;
+  }
+  #base:focus {
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
+
+  .hint {
+    color: var(--text-muted);
+    font-size: 11px;
+    margin-top: 9px;
+    line-height: 1.5;
+  }
+  .hint code {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+
+  .st {
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .st-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .st.on { color: var(--ok); }
+  .st.on .st-dot {
+    background: var(--ok);
+    box-shadow: 0 0 7px rgba(52, 211, 153, 0.65);
+  }
+  .st.off { color: var(--err); }
+  .st.off .st-dot { background: var(--err); }
 </style>
 </head>
 <body>
   <div class="box">
-    <div class="brand">◈ PRISM 2.0 全网搜片</div>
-    <form id="f" autocomplete="off">
-      <input id="q" placeholder="输入关键词，回车全网搜索" spellcheck="false" autofocus>
-      <div class="cats" id="cats">
-        <button type="button" class="c on" data-cat="all">⚡ 全网</button>
-        <button type="button" class="c" data-cat="telegram">✈ 极搜</button>
-        <button type="button" class="c" data-cat="creator">🎭 福利姬</button>
-        <button type="button" class="c" data-cat="jav">🎌 JAV</button>
-        <button type="button" class="c" data-cat="anime3d">🎨 3D</button>
+    <div class="head">
+      <div class="brand">
+        <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <polygon points="16,3 28,25 4,25" fill="rgba(229,138,60,0.14)" stroke="#E58A3C" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M16 3v22M16 15l12 10M16 15 4 25" stroke="#E58A3C" stroke-width="1.3" stroke-opacity="0.65"/>
+          <circle cx="16" cy="15" r="2.2" fill="#F2A45A"/>
+        </svg>
+        <span>PRISM</span>
+        <span class="brand-ver">2.0</span>
       </div>
-      <div class="row"><input id="base" placeholder="http://127.0.0.1:8765" spellcheck="false"></div>
-      <div class="hint">地址栏输入 <code>prism 关键词</code> 全网搜，<code>prism tg 关键词</code> 直达纸飞机极搜</div>
+      <button type="button" class="open-home" id="openHome" title="打开 Prism 主页">
+        <span>主页</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 17 17 7"/><path d="M7 7h10v10"/>
+        </svg>
+      </button>
+    </div>
+
+    <form id="f" autocomplete="off">
+      <div class="search-wrap">
+        <span class="search-ico">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/>
+          </svg>
+        </span>
+        <input id="q" placeholder="输入关键词或番号，回车搜索" spellcheck="false" autofocus>
+        <button type="submit" class="go-btn">搜索</button>
+      </div>
+
+      <div class="cats" id="cats">
+        <button type="button" class="c on" data-cat="all">全部分类</button>
+        <button type="button" class="c" data-cat="telegram">纸飞机极搜</button>
+        <button type="button" class="c" data-cat="creator">创作者·Cos</button>
+        <button type="button" class="c" data-cat="jav">日韩·番号</button>
+        <button type="button" class="c" data-cat="tube">主流视频站</button>
+        <button type="button" class="c" data-cat="anime3d">3D·动漫</button>
+      </div>
+
+      <div class="base-row">
+        <span class="base-label">服务</span>
+        <input id="base" placeholder="http://127.0.0.1:8765" spellcheck="false">
+      </div>
+
+      <div class="hint">
+        地址栏输入 <code>prism 关键词</code> 全网搜，<code>prism tg 关键词</code> 直达纸飞机极搜
+      </div>
     </form>
-    <div id="st" class="st">检查服务中…</div>
+
+    <div id="st" class="st">
+      <span class="st-dot"></span>
+      <span id="stText">检查本地服务中…</span>
+    </div>
   </div>
   <script src="popup.js"></script>
 </body>

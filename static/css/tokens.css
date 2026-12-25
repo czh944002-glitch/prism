@@ -1,0 +1,166 @@
+/* Prism 2.0 — Warm Obsidian / Espresso Dark Design Tokens */
+:root {
+  /* Canvas & Surfaces */
+  --bg-canvas: #110F0E;
+  --bg-surface: #1A1715;
+  --bg-surface-hover: #231F1C;
+  --bg-popover: #1E1A17;
+  --bg-elevated: #27221F;
+  --bg-inset: #151210;
+  --bg-glass: rgba(17, 15, 14, 0.78);
+  --bg-glass-strong: rgba(20, 17, 15, 0.90);
+
+  /* Borders (Warm White Hairline Glow) */
+  --border-subtle: rgba(255, 240, 224, 0.08);
+  --border-hover: rgba(255, 232, 208, 0.16);
+  --border-strong: rgba(255, 232, 208, 0.24);
+
+  /* Typography Ladder */
+  --text-primary: #F5EFEA;
+  --text-secondary: #A89F96;
+  --text-muted: #736A62;
+
+  /* Single Restrained Warm Accent: Amber Caramel Gold */
+  --accent: #E58A3C;
+  --accent-hover: #F2A45A;
+  --accent-soft: rgba(229, 138, 60, 0.14);
+  --accent-border: rgba(229, 138, 60, 0.30);
+  --accent-glow: rgba(229, 138, 60, 0.22);
+
+  /* Semantic Status */
+  --ok: #34D399;
+  --ok-soft: rgba(52, 211, 153, 0.14);
+  --ok-border: rgba(52, 211, 153, 0.32);
+  --warn: #E8B45A;
+  --warn-soft: rgba(232, 180, 90, 0.14);
+  --err: #E06C65;
+  --err-soft: rgba(224, 108, 101, 0.14);
+  --err-border: rgba(224, 108, 101, 0.32);
+  --idle: #5E564F;
+
+  /* Radii */
+  --r-xs: 5px;
+  --r-sm: 8px;
+  --r-md: 11px;
+  --r-lg: 14px;
+  --r-xl: 18px;
+  --r-pill: 999px;
+
+  /* Shadows */
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px var(--border-hover);
+  --shadow-drawer: -16px 0 48px rgba(0, 0, 0, 0.64);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72);
+
+  /* Layout Dimensions */
+  --header-row1: 54px;
+  --header-row2: 42px;
+  --drawer-width: 392px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 130ms var(--ease);
+  --t-base: 200ms var(--ease);
+  --t-slow: 280ms var(--ease);
+
+  /* Z-index Scale */
+  --z-header: 30;
+  --z-popover: 60;
+  --z-drawer-bg: 80;
+  --z-drawer: 85;
+  --z-modal: 110;
+  --z-toast: 140;
+
+  /* Font Family */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+}
+
+/* Global Reset & Base */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: dark;
+  background: var(--bg-canvas);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 240, 224, 0.16) transparent;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font: 14px/1.5 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body.no-scroll {
+  overflow: hidden;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Custom Warm Dark Thin Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 240, 224, 0.13);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 232, 208, 0.25);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Utility */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.icon-sm {
+  width: 14px;
+  height: 14px;
+}
+.icon-lg {
+  width: 18px;
+  height: 18px;
+}
