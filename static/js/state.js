@@ -102,6 +102,7 @@ export function fmtDate(ts) {
 const HIST_KEY = "prism_hist";
 const TR_KEY = "prism_auto_tr";
 const STRICT_KEY = "prism_strict";
+const MATCH_MODE_KEY = "prism_match_mode";
 
 export const store = {
   getHist() {
@@ -155,6 +156,19 @@ export const store = {
       localStorage.setItem(STRICT_KEY, val ? "1" : "0");
     } catch {}
   },
+  getMatchMode() {
+    try {
+      const v = localStorage.getItem(MATCH_MODE_KEY);
+      return v === "tags" || v === "title" || v === "smart" ? v : "smart";
+    } catch {
+      return "smart";
+    }
+  },
+  setMatchMode(val) {
+    try {
+      localStorage.setItem(MATCH_MODE_KEY, val);
+    } catch {}
+  },
 };
 
 // Centralized Mutable State
@@ -172,6 +186,7 @@ export const S = {
   tgPages: 1,
   fresh: false,
   strict: store.getStrict(),
+  matchMode: store.getMatchMode(),
   autoTranslate: store.getAutoTranslate(),
   localFilter: "",
   onlyHitsInPopover: false,

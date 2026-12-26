@@ -362,7 +362,7 @@ def _title_similarity(intent: dict, raw_title: str, raw_snippet: str) -> float:
 # xHamster / YouPorn / Tube8 / RedTube 等会返回热门兜底的站点严禁加入二档。
 _TRUSTED_SITE_SEARCH_SOURCES = frozenset({
     "missav", "jable", "123av", "netflav", "javbangers", "javhd", "javgg",
-    "pornhub", "xvideos", "xnxx", "eporner", "porntrex", "tnaflix",
+    "pornhub", "xvideos", "xnxx", "eporner", "porntrex", "tnaflix", "redtube",
     "noodlemag", "erome", "iwara", "rule34video",
 })
 
@@ -379,6 +379,8 @@ class Candidate:
     reason: str
     title_sim: float = 0.0
     tier: int = 1
+    rank: int = 99
+    native_tag: bool = False
 
 
 def _allow_tier2(intent: dict, matchers: list, source: str) -> bool:
@@ -438,8 +440,12 @@ def _format_match_reason(
 
 
 def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list,
-               strict: bool, zone: str = "all") -> Candidate | None:
+               strict: bool, zone: str = "all", match_mode: str = "smart") -> Candidate | None:
     it.title = _clean(it.title)
+    native_tag = False
+    if "__native_tag__" in it.tags:
+        native_tag = True
+        it.tags = [t for t in it.tags if t != "__native_tag__"]
     tags = " ".join(it.tags)
     fields = [it.title, it.author or "", tags, it.snippet or ""]
     if any(BLOCKED_RE.search(f) for f in fields):
@@ -453,6 +459,7 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
     code = normalize_code(intent["code"])
     tf: dict[int, float] = {}
     hits: list[tuple[str, str]] = []
+    title_hits = 0
     code_hit = ""
     if code:
         codes = {normalize_code(m[0]) for m in JAV_CODE_RE.finditer(evidence + " | " + unicodedata.normalize("NFKC", fields[3]))}
@@ -466,8 +473,12 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
             continue
         pattern = matcher["combined"]
         term = matcher["orig"]
-        freq = (2.0 * len(pattern.findall(title)) + 3.0 * len(pattern.findall(author))
-                + 1.0 * len(pattern.findall(labels)) + 0.5 * len(pattern.findall(snippet)))
+        t_cnt = len(pattern.findall(title))
+        if t_cnt:
+            title_hits += 1
+        label_weight = 1.6 if native_tag else 1.0
+        freq = (2.0 * t_cnt + 3.0 * len(pattern.findall(author))
+                + label_weight * len(pattern.findall(labels)) + 0.5 * len(pattern.findall(snippet)))
         matched_lang, matched_alias = "", ""
         if freq:
             for lang, alias, pat in matcher["typed"]:
@@ -493,9 +504,9 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
 
     tier = 1
     if intent["type"] != "empty" and not tf and title_sim < 0.35:
-        if _allow_tier2(intent, matchers, it.source):
+        if match_mode != "title" and _allow_tier2(intent, matchers, it.source):
             tier = 2
-        elif strict or zone == "jav":
+        elif strict or zone == "jav" or match_mode == "title":
             return None
         else:
             tier = 0
@@ -511,7 +522,11 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
     if code:
         key = "code:" + code
     if tier == 2:
-        reason = "站内标签/相关匹配"
+        reason = "🏷 站内标签匹配"
+    elif native_tag and not title_hits and hits:
+        reason = "🏷 标签命中: " + " · ".join(lbl for _, lbl in hits[:3])
+    elif native_tag and hits:
+        reason = "🏷 标题+标签命中: " + " · ".join(lbl for _, lbl in hits[:3])
     else:
         reason = _format_match_reason(
             code_hit, hits, len(matchers), bool(matchers),
@@ -521,11 +536,12 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
     cjk_units = len(_CJK_KANA_RE.findall(text_blob)) // 2
     length = max(1, len(text_blob.split()) + cjk_units)
     return Candidate(it, key, tf, length, quality / (60 + rank), sub,
-                     max([it.height or 0, *resolutions]), reason, title_sim=title_sim, tier=tier)
+                     max([it.height or 0, *resolutions]), reason, title_sim=title_sim, tier=tier,
+                     rank=rank, native_tag=native_tag)
 
 
 def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: str,
-                intent: dict, zone: str = "all") -> tuple[list[dict], int]:
+                intent: dict, zone: str = "all", match_mode: str = "smart") -> tuple[list[dict], int]:
     assert STATE
     rows = [row for n in names for row in per_source.get(n, [])]
     if not rows:
@@ -593,8 +609,13 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
             score = min(100.0, relevance(best) + 10.0 * min(1.0, 45.0 * rrf))
             tier_rank = 2
         elif best.tier == 2:
-            score = min(38.0, relevance(best) + 14.0 * min(1.0, 50.0 * rrf))
-            tier_rank = 1
+            # 含标签/纯标签模式下，可信站内搜索源排前 10 的“标签命中”不再全部沉底，穿插进前排展示
+            if match_mode in ("smart", "tags") and best.rank <= 10:
+                score = min(66.0, max(48.0, 62.0 - 1.2 * best.rank + 10.0 * min(1.0, 45.0 * rrf)))
+                tier_rank = 2
+            else:
+                score = min(38.0, relevance(best) + 14.0 * min(1.0, 50.0 * rrf))
+                tier_rank = 1
         else:
             score = 0.0
             tier_rank = 0
@@ -823,6 +844,9 @@ def search_events(qs: dict, stream: bool = True):
         sort, canonical = "mixed", "relevance"
     adapter_sort = {"relevance": "mixed", "latest": "new", "duration": "long"}.get(canonical, canonical)
     strict = qs.get("strict", "1") not in ("0", "false", "off")
+    match_mode = (qs.get("match_mode") or "smart").strip().lower()
+    if match_mode not in ("smart", "tags", "title"):
+        match_mode = "smart"
     offline = qs.get("offline") == "1"
     auto = str(qs.get("auto_translate", STATE.cfg.get("auto_translate", True))).lower() not in ("0", "false", "off")
     adapters = STATE.adapters
@@ -836,8 +860,8 @@ def search_events(qs: dict, stream: bool = True):
 
     tg_filter = (qs.get("tg_type") or qs.get("tg_filter") or "").strip().lower()
     tg_pages = _number(qs, "tg_pages", 5)
-    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages, "tr": tr, "zone": zone}
-    key = (query, page, sort, tg_filter, tg_pages, auto, strict, zone, tuple(names))
+    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages, "tr": tr, "zone": zone, "match_mode": match_mode}
+    key = (query, page, sort, tg_filter, tg_pages, auto, strict, match_mode, zone, tuple(names))
     ttl = float(STATE.cfg.get("cache_ttl", 300) or 0)
     cacheable = ttl > 0 and not offline and bool(names)
     if cacheable and qs.get("fresh") != "1":
@@ -871,7 +895,7 @@ def search_events(qs: dict, stream: bool = True):
             if not it or it.uid in seen:
                 continue
             seen.add(it.uid)
-            candidate = _candidate(it, rank, ad.quality, intent, matchers, strict, zone=zone)
+            candidate = _candidate(it, rank, ad.quality, intent, matchers, strict, zone=zone, match_mode=match_mode)
             if candidate:
                 if candidate.tier == 2:
                     if tier2_count >= tier2_cap:
@@ -881,7 +905,7 @@ def search_events(qs: dict, stream: bool = True):
         return rows, len(raw), int((time.monotonic() - t0) * 1000)
 
     def snapshot():
-        items, count = merge_items(per_source, names, canonical, intent, zone=zone)
+        items, count = merge_items(per_source, names, canonical, intent, zone=zone, match_mode=match_mode)
         return {"items": items, "total": len(items), "dedup_count": count}
 
     futures = {_SEARCH_POOL.submit(collect, n): n for n in names}

@@ -224,6 +224,75 @@ def _fix_url(u: str, base: str = "") -> str:
     return u
 
 
+def _tag_slug(q: str, sep: str = "-") -> str:
+    """将 1~3 词纯英文关键词规整为站内 Tag URL slug（长句/非 ASCII 返回空串）。"""
+    s = (q or "").strip().lower()
+    if not s or not s.isascii():
+        return ""
+    words = re.findall(r"[a-z0-9]+", s)
+    if not words or len(words) > 3:
+        return ""
+    return sep.join(words)
+
+
+def _stamp_tag(items: list["Item"], tag_label: str) -> list["Item"]:
+    """为来自站点原生标签页的结果打上真实标签标记。"""
+    lbl = (tag_label or "").strip()
+    if not lbl:
+        return items
+    for it in items:
+        if lbl not in it.tags:
+            it.tags.append(lbl)
+        if "__native_tag__" not in it.tags:
+            it.tags.append("__native_tag__")
+    return items
+
+
+def _merge_search_and_tag(search_fn, tag_fn, match_mode: str, tag_label: str) -> list["Item"]:
+    """按 match_mode 调度普通搜索与原生标签页：
+    - 'tags': 优先直走原生标签页；
+    - 'smart': 并行跑普通搜索 + 原生标签页，按 uid 合并并保留标签标记（零额外串行延迟）；
+    - 'title': 仅跑普通搜索。
+    """
+    if match_mode == "title" or not tag_label:
+        return search_fn()
+    if match_mode == "tags":
+        tagged = _stamp_tag(tag_fn() or [], tag_label)
+        return tagged if tagged else search_fn()
+    # smart 模式：并行双轨抓取，既拿标题命中也拿纯标签命中
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f_s = ex.submit(search_fn)
+        f_t = ex.submit(tag_fn)
+        s_items, t_items = [], []
+        try:
+            s_items = f_s.result(timeout=10) or []
+        except Exception:
+            pass
+        try:
+            t_items = _stamp_tag(f_t.result(timeout=10) or [], tag_label)
+        except Exception:
+            pass
+    by_uid: dict[str, Item] = {}
+    order: list[str] = []
+    # 先保留搜索结果顺序，再用原生标签页补齐标签标记与纯标签命中项
+    for it in s_items:
+        if it and it.uid not in by_uid:
+            by_uid[it.uid] = it
+            order.append(it.uid)
+    for it in t_items:
+        if not it:
+            continue
+        if it.uid in by_uid:
+            existing = by_uid[it.uid]
+            for tg in it.tags:
+                if tg not in existing.tags:
+                    existing.tags.append(tg)
+        else:
+            by_uid[it.uid] = it
+            order.append(it.uid)
+    return [by_uid[u] for u in order]
+
+
 # --------------------------------------------------------------------------- #
 # HTTP 客户端（优先 curl_cffi 浏览器 TLS 指纹，自动降级 urllib）
 # --------------------------------------------------------------------------- #
@@ -566,20 +635,7 @@ class XtubesAdapter(Adapter):
     quality = 0.95
     interval = 0.8
 
-    def search(self, q, page, sort, extra=None):
-        q = (q or "").strip() or "porn"
-        self.limiter.throttle(self.name, self.interval)
-        if self.site == "xvideos":
-            params = {"k": q, "p": max(0, page - 1)}
-            if sort == "new":
-                params["sort"] = "uploaddate"
-            elif sort == "long":
-                params["sort"] = "length"
-            elif sort == "hot":
-                params["sort"] = "views"
-            txt = self.http.get_text("https://www.xvideos.com/", params=params)
-        else:
-            txt = self.http.get_text("https://www.xnxx.com/search/%s/%d" % (urllib.parse.quote_plus(q), max(0, page - 1)))
+    def _parse_html(self, txt: str) -> list[Item]:
         positions = [m.start() for m in re.finditer(r'<div id="video_', txt)]
         out, seen = [], set()
         for i, pos in enumerate(positions):
@@ -611,6 +667,47 @@ class XtubesAdapter(Adapter):
             ))
         return out
 
+    def _search_normal(self, q: str, page: int, sort: str) -> list[Item]:
+        if self.site == "xvideos":
+            params = {"k": q, "p": max(0, page - 1)}
+            if sort == "new":
+                params["sort"] = "uploaddate"
+            elif sort == "long":
+                params["sort"] = "length"
+            elif sort == "hot":
+                params["sort"] = "views"
+            txt = self.http.get_text("https://www.xvideos.com/", params=params)
+        else:
+            txt = self.http.get_text("https://www.xnxx.com/search/%s/%d" % (urllib.parse.quote_plus(q), max(0, page - 1)))
+        return self._parse_html(txt)
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        if self.site != "xvideos":
+            return []
+        slug = _tag_slug(q, "-")
+        if not slug:
+            return []
+        url = f"https://www.xvideos.com/tags/{slug}" if page <= 1 else f"https://www.xvideos.com/tags/{slug}/{page - 1}"
+        try:
+            txt = self.http.get_text(url, timeout=9)
+        except urllib.error.HTTPError:
+            return []
+        return self._parse_html(txt)
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip() or "porn"
+        self.limiter.throttle(self.name, self.interval)
+        mode = (extra or {}).get("match_mode") or "smart"
+        slug = _tag_slug(q, "-") if self.site == "xvideos" else ""
+        if not slug or mode == "title":
+            return self._search_normal(q, page, sort)
+        return _merge_search_and_tag(
+            lambda: self._search_normal(q, page, sort),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
+
 
 class XvideosAdapter(XtubesAdapter):
     name = "xvideos"
@@ -641,17 +738,7 @@ class XHamsterAdapter(Adapter):
     def referer(self) -> str:
         return "https://xhamster.com/"
 
-    def search(self, q, page, sort, extra=None):
-        q = (q or "").strip() or "porn"
-        self.limiter.throttle(self.name, self.interval)
-        params = {"page": page}
-        if sort == "new":
-            params["sort"] = "newest"
-        elif sort == "hot":
-            params["sort"] = "views"
-        elif sort == "long":
-            params["sort"] = "duration"
-        txt = self.http.get_text("https://xhamster.com/search/" + urllib.parse.quote(q, safe=""), params=params)
+    def _parse_html(self, txt: str) -> list[Item]:
         if _no_results(txt):
             return []
         idx = txt.find('"videoThumbProps":[')
@@ -689,6 +776,41 @@ class XHamsterAdapter(Adapter):
             ))
         return out
 
+    def _search_normal(self, q: str, page: int, sort: str) -> list[Item]:
+        params = {"page": page}
+        if sort == "new":
+            params["sort"] = "newest"
+        elif sort == "hot":
+            params["sort"] = "views"
+        elif sort == "long":
+            params["sort"] = "duration"
+        txt = self.http.get_text("https://xhamster.com/search/" + urllib.parse.quote(q, safe=""), params=params)
+        return self._parse_html(txt)
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        slug = _tag_slug(q, "-")
+        if not slug:
+            return []
+        url = f"https://xhamster.com/tags/{slug}" if page <= 1 else f"https://xhamster.com/tags/{slug}/{page}"
+        try:
+            txt = self.http.get_text(url, timeout=9)
+        except urllib.error.HTTPError:
+            return []
+        return self._parse_html(txt)
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip() or "porn"
+        self.limiter.throttle(self.name, self.interval)
+        mode = (extra or {}).get("match_mode") or "smart"
+        if not _tag_slug(q, "-") or mode == "title":
+            return self._search_normal(q, page, sort)
+        return _merge_search_and_tag(
+            lambda: self._search_normal(q, page, sort),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
+
 
 class EpornerAdapter(Adapter):
     name = "eporner"
@@ -701,15 +823,7 @@ class EpornerAdapter(Adapter):
     def referer(self) -> str:
         return "https://www.eporner.com/"
 
-    def search(self, q, page, sort, extra=None):
-        q = (q or "").strip() or "porn"
-        self.limiter.throttle(self.name, self.interval)
-        try:
-            txt = self.http.get_text("https://www.eporner.com/search/%s/" % urllib.parse.quote_plus(q), params={"page": page})
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return []
-            raise
+    def _parse_html(self, txt: str) -> list[Item]:
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div class="mb[^"]*"[^>]*data-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -731,6 +845,39 @@ class EpornerAdapter(Adapter):
                 quality=_clean(_first(r'class="mvhdico"[^>]*>\s*<span>([^<]+)</span>', b)),
             ))
         return out
+
+    def _search_normal(self, q: str, page: int) -> list[Item]:
+        try:
+            txt = self.http.get_text("https://www.eporner.com/search/%s/" % urllib.parse.quote_plus(q), params={"page": page})
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
+        return self._parse_html(txt)
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        slug = _tag_slug(q, "-")
+        if not slug:
+            return []
+        url = f"https://www.eporner.com/tag/{slug}/" if page <= 1 else f"https://www.eporner.com/tag/{slug}/{page}/"
+        try:
+            txt = self.http.get_text(url, timeout=9)
+        except urllib.error.HTTPError:
+            return []
+        return self._parse_html(txt)
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip() or "porn"
+        self.limiter.throttle(self.name, self.interval)
+        mode = (extra or {}).get("match_mode") or "smart"
+        if not _tag_slug(q, "-") or mode == "title":
+            return self._search_normal(q, page)
+        return _merge_search_and_tag(
+            lambda: self._search_normal(q, page),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
 
 
 class Porn300Adapter(Adapter):
@@ -936,6 +1083,63 @@ class YouPornAdapter(MindGeekBoxAdapter):
     q_param = "query"
     hosts = ("youporn.com", "ypncdn.com", "phncdn.com")
 
+    def _parse_html(self, txt: str) -> list[Item]:
+        if _no_results(txt):
+            return []
+        starts = [m.start() for m in re.finditer(r'class="video-box\b', txt)]
+        out, seen = [], set()
+        for i, pos in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 6500)
+            b = txt[pos:end]
+            vid = _first(r'data-video-id="(\d+)"', b)
+            if not vid or vid in seen:
+                continue
+            seen.add(vid)
+            href = _first(r'<a[^>]*href="(/(?:watch|porn-video)[^"]+)"', b) or _first(r'href="(https?://[^"]+)"', b)
+            if not href:
+                continue
+            title = (
+                _first(r'aria-label="([^"]+)"', b)
+                or _first(r'class="[^"]*video-box-title[^"]*"[^>]*>(.*?)<', b)
+                or _first(r'alt="([^"]+)"', b)
+            )
+            thumb = _first(r'data-src="(https?://[^"]+)"', b) or _first(r'data-poster="(https?://[^"]+)"', b)
+            preview = _first(r'data-mediabook="(https?://[^"]+)"', b) or _first(r'data-preview="(https?://[^"]+)"', b)
+            dur = _parse_duration(_first(r'class="[^"]*video-duration[^"]*"[^>]*>([^<]+)<', b))
+            views = _to_int(_first(r'class="[^"]*info-views[^"]*"[^>]*>([^<]+)<', b))
+            author = _clean(_first(r'data-uploader-name="([^"]+)"', b)) or None
+            quality = "HD" if re.search(r'\b(?:hd-icon|video-hd|1080p|4k)\b', b, re.I) else ""
+            out.append(Item(
+                uid=f"{self.name}:{vid}", source=self.name, id=vid, category=self.category,
+                title=_clean(title), url=_fix_url(href, self.base),
+                media=[_unescape(preview)] if preview else [], thumb=_unescape(thumb),
+                duration=dur, views=views, author=author, quality=quality,
+            ))
+        return out
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        slug = _tag_slug(q, "-")
+        if not slug:
+            return []
+        try:
+            txt = self.http.get_text(f"https://www.youporn.com/porntags/{slug}/", params={"page": page}, timeout=9)
+        except urllib.error.HTTPError:
+            return []
+        return self._parse_html(txt)
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip() or "porn"
+        mode = (extra or {}).get("match_mode") or "smart"
+        if not _tag_slug(q, "-") or mode == "title":
+            return super().search(q, page, sort, extra)
+        self.limiter.throttle(self.name, self.interval)
+        return _merge_search_and_tag(
+            lambda: super(YouPornAdapter, self).search(q, page, sort, extra),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
+
 
 class Tube8Adapter(MindGeekBoxAdapter):
     name = "tube8"
@@ -998,12 +1202,7 @@ class PornTrexAdapter(Adapter):
     def referer(self) -> str:
         return "https://www.porntrex.com/"
 
-    def search(self, q, page, sort, extra=None):
-        q = (q or "").strip() or "porn"
-        self.limiter.throttle(self.name, self.interval)
-        slug = urllib.parse.quote(q.replace(" ", "-"), safe="-")
-        url = f"https://www.porntrex.com/search/{slug}/" if page <= 1 else f"https://www.porntrex.com/search/{slug}/{page}/"
-        txt = self.http.get_text(url)
+    def _parse_html(self, txt: str) -> list[Item]:
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'data-item-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -1026,6 +1225,34 @@ class PornTrexAdapter(Adapter):
                 duration=dur, views=views, quality=quality or "HD",
             ))
         return out
+
+    def _search_normal(self, q: str, page: int) -> list[Item]:
+        slug = urllib.parse.quote(q.replace(" ", "-"), safe="-")
+        url = f"https://www.porntrex.com/search/{slug}/" if page <= 1 else f"https://www.porntrex.com/search/{slug}/{page}/"
+        return self._parse_html(self.http.get_text(url))
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        slug = _tag_slug(q, "-")
+        if not slug:
+            return []
+        url = f"https://www.porntrex.com/tags/{slug}/" if page <= 1 else f"https://www.porntrex.com/tags/{slug}/{page}/"
+        try:
+            return self._parse_html(self.http.get_text(url, timeout=9))
+        except urllib.error.HTTPError:
+            return []
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip() or "porn"
+        self.limiter.throttle(self.name, self.interval)
+        mode = (extra or {}).get("match_mode") or "smart"
+        if not _tag_slug(q, "-") or mode == "title":
+            return self._search_normal(q, page)
+        return _merge_search_and_tag(
+            lambda: self._search_normal(q, page),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
 
 
 # =========================================================================== #
@@ -1977,13 +2204,7 @@ class Rule34VideoAdapter(Adapter):
     def referer(self) -> str:
         return "https://rule34video.com/"
 
-    def search(self, q, page, sort, extra=None):
-        q = (q or "").strip() or "3d"
-        self.limiter.throttle(self.name, self.interval)
-        slug = urllib.parse.quote(q.replace(" ", "-"), safe="-")
-        url = f"https://rule34video.com/search/{slug}/"
-        params = {"mode": "async", "function": "get_block", "block_id": "custom_list_videos_videos_list_search", "from_videos": page} if page > 1 else None
-        txt = self.http.get_text(url, params=params)
+    def _parse_html(self, txt: str) -> list[Item]:
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'data-video-card-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -2007,6 +2228,36 @@ class Rule34VideoAdapter(Adapter):
                 duration=dur, views=views, quality="HD" if "custom-hd" in b else "",
             ))
         return out
+
+    def _search_normal(self, q: str, page: int) -> list[Item]:
+        slug = urllib.parse.quote(q.replace(" ", "-"), safe="-")
+        url = f"https://rule34video.com/search/{slug}/"
+        params = {"mode": "async", "function": "get_block", "block_id": "custom_list_videos_videos_list_search", "from_videos": page} if page > 1 else None
+        return self._parse_html(self.http.get_text(url, params=params))
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        slug = _tag_slug(q, "_")
+        if not slug:
+            return []
+        url = f"https://rule34video.com/tags/{slug}/"
+        params = {"mode": "async", "function": "get_block", "block_id": "custom_list_videos_common_videos_list", "from_videos": page} if page > 1 else None
+        try:
+            return self._parse_html(self.http.get_text(url, params=params, timeout=9))
+        except urllib.error.HTTPError:
+            return []
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip() or "3d"
+        self.limiter.throttle(self.name, self.interval)
+        mode = (extra or {}).get("match_mode") or "smart"
+        if not _tag_slug(q, "_") or mode == "title":
+            return self._search_normal(q, page)
+        return _merge_search_and_tag(
+            lambda: self._search_normal(q, page),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
 
 
 class E621Adapter(Adapter):

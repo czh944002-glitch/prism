@@ -354,6 +354,7 @@ async function runFallbackSearch(opts, signal, callbacks) {
     tg_pages: String(opts.tgPages || 1),
     fresh: opts.fresh ? "1" : "0",
     strict: opts.strict ? "1" : "0",
+    match_mode: opts.matchMode || "smart",
     auto_translate: opts.autoTranslate ? "1" : "0",
   });
   if (opts.offline) params.set("offline", "1");
@@ -395,6 +396,7 @@ export async function startSearchRequest(opts, callbacks) {
     tg_pages: String(opts.tgPages || 1),
     fresh: opts.fresh ? "1" : "0",
     strict: opts.strict ? "1" : "0",
+    match_mode: opts.matchMode || "smart",
     auto_translate: opts.autoTranslate ? "1" : "0",
   });
 

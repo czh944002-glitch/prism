@@ -123,6 +123,20 @@ function updateTranslateCapsule() {
   if (lbl) lbl.textContent = S.autoTranslate ? "译搜" : "原词";
 }
 
+function updateTagModeCapsule() {
+  const btn = $("tagModeCapsule");
+  if (!btn) return;
+  const meta = {
+    smart: { label: "🏷 含标签", on: true, tip: "含标签模式（默认）：同时检索标题 + 各站原生标签页，标题没写但打了该标签的视频也能搜到" },
+    tags: { label: "🏷 纯标签", on: true, tip: "纯标签模式：优先直搜各站原生 Tag 页，专挖标题未写明但带有该标签的视频" },
+    title: { label: "仅标题", on: false, tip: "仅标题模式：严格按标题/作者文字匹配，不包含纯标签结果" },
+  }[S.matchMode] || { label: "🏷 含标签", on: true, tip: "" };
+  btn.classList.toggle("on", meta.on);
+  btn.title = meta.tip;
+  const lbl = btn.querySelector("span:last-child");
+  if (lbl) lbl.textContent = meta.label;
+}
+
 function updateIntentPill(intent, tr) {
   const pill = $("intentPill");
   if (!pill) return;
@@ -692,6 +706,7 @@ function runSearch(reset = true) {
     tgPages: S.tgPages,
     fresh: S.fresh,
     strict: S.strict,
+    matchMode: S.matchMode,
     autoTranslate: S.autoTranslate,
     offline: S.view === "offline",
   };
@@ -1046,6 +1061,7 @@ async function bootstrap() {
   renderCategoryPills();
   renderTgToolbar();
   updateTranslateCapsule();
+  updateTagModeCapsule();
   updateDatalist();
 
   // Initialize sub-modules
@@ -1128,6 +1144,20 @@ async function bootstrap() {
     }
     updateClearBtn();
     if (S.view !== "welcome") showWelcomeView();
+  });
+
+  $("tagModeCapsule")?.addEventListener("click", () => {
+    const order = ["smart", "tags", "title"];
+    S.matchMode = order[(order.indexOf(S.matchMode) + 1) % order.length];
+    store.setMatchMode(S.matchMode);
+    updateTagModeCapsule();
+    const tips = {
+      smart: "已切到「含标签」模式：标题 + 各站原生标签页并行检索",
+      tags: "已切到「纯标签」模式：优先直搜各站原生 Tag 页",
+      title: "已切到「仅标题」模式：严格按标题文字匹配",
+    };
+    showToast(tips[S.matchMode]);
+    if (S.view === "search" && S.q) runSearch(true);
   });
 
   $("trCapsule")?.addEventListener("click", () => {
