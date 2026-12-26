@@ -119,7 +119,7 @@ function updateTranslateCapsule() {
   btn.title = S.autoTranslate
     ? "自动译搜已开启：中文词自动翻译发给海外源，同时保留原词给中文与纸飞机源"
     : "自动译搜已关闭：按原词直接检索所有源";
-  const lbl = btn.querySelector("span");
+  const lbl = btn.querySelector("span:last-child");
   if (lbl) lbl.textContent = S.autoTranslate ? "译搜" : "原词";
 }
 
@@ -137,10 +137,14 @@ function updateIntentPill(intent, tr) {
     return;
   }
 
-  if (tr && tr.used && tr.en && tr.en !== tr.orig) {
-    pill.textContent = `译: ${tr.en}`;
+  if (tr && tr.used && ((tr.en && tr.en !== tr.orig) || (tr.ja && tr.ja !== tr.orig))) {
+    const shown = (tr.en && tr.en !== tr.orig) ? tr.en : tr.ja;
+    pill.textContent = `译: ${shown}`;
     pill.className = "intent-pill visible is-tr";
-    pill.title = `原词「${tr.orig}」→ 海外源「${tr.en}」`;
+    const tipParts = [`原词「${tr.orig}」`];
+    if (tr.en && tr.en !== tr.orig) tipParts.push(`英「${tr.en}」`);
+    if (tr.ja && tr.ja !== tr.orig) tipParts.push(`日「${tr.ja}」`);
+    pill.title = tipParts.join(" → ");
     return;
   }
 
@@ -299,9 +303,15 @@ function renderAllCurrentItems() {
   const tgSecHead = $("tgSectionHead");
   if (!videoGrid || !tgWrap || !tgList) return;
 
-  cleanupAllCardPreviews(videoGrid);
-  videoGrid.innerHTML = "";
-  tgList.innerHTML = "";
+  // 复用已存在的视频卡片节点，避免 onDone 重排时销毁重建导致封面图中断重新下载和页面闪烁
+  const existingVideoCards = new Map();
+  for (const el of videoGrid.querySelectorAll(".vcard[data-uid]")) {
+    existingVideoCards.set(el.dataset.uid, el);
+  }
+  const existingTgRows = new Map();
+  for (const el of tgList.querySelectorAll("[data-uid]")) {
+    existingTgRows.set(el.dataset.uid, el);
+  }
 
   const videoFrag = document.createDocumentFragment();
   const tgFrag = document.createDocumentFragment();
@@ -313,14 +323,33 @@ function renderAllCurrentItems() {
     const it = S.items.get(uid);
     if (!it || !matchesClientFilters(it)) continue;
     if (isTextOnlyTgItem(it)) {
-      tgFrag.appendChild(createTgRowCard(it, cardHooks));
+      const reused = existingTgRows.get(uid);
+      if (reused) {
+        existingTgRows.delete(uid);
+        tgFrag.appendChild(reused);
+      } else {
+        tgFrag.appendChild(createTgRowCard(it, cardHooks));
+      }
       tgCount++;
     } else {
-      videoFrag.appendChild(createVideoCard(it, cardHooks));
+      const reused = existingVideoCards.get(uid);
+      if (reused) {
+        existingVideoCards.delete(uid);
+        videoFrag.appendChild(reused);
+      } else {
+        videoFrag.appendChild(createVideoCard(it, cardHooks));
+      }
       visibleVideoItems.push(it);
       videoCount++;
     }
   }
+
+  // 仅清理被过滤掉/不再展示的旧卡片上的预览视频
+  for (const orphan of existingVideoCards.values()) {
+    cleanupAllCardPreviews(orphan);
+  }
+  videoGrid.innerHTML = "";
+  tgList.innerHTML = "";
 
   videoGrid.style.display = videoCount > 0 ? "" : "none";
   videoGrid.appendChild(videoFrag);

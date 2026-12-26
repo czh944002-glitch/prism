@@ -463,7 +463,8 @@ class Adapter:
         if not queries:
             queries = [(q or "").strip()]
 
-        limit = max(1, max_queries)
+        zone = (extra or {}).get("zone") or "all"
+        limit = max(1, min(max_queries, 2) if zone == "all" else max_queries)
         out: list[Item] = []
         seen_uid: set[str] = set()
         last_err: Exception | None = None
@@ -472,6 +473,12 @@ class Adapter:
                 break
             try:
                 batch = fetch_fn(cand, page) or []
+            except urllib.error.HTTPError as exc:
+                last_err = exc
+                # 5xx / 429 站点故障时立即停止重试，避免拖慢整次全网搜索
+                if exc.code >= 500 or exc.code == 429:
+                    break
+                continue
             except Exception as exc:
                 last_err = exc
                 continue
@@ -766,14 +773,70 @@ class RedTubeAdapter(Adapter):
     name = "redtube"
     label = "RedTube"
     category = "tube"
-    hosts = ("redtube.com", "rdtcdn.com")
+    hosts = ("redtube.com", "rdtcdn.com", "phncdn.com")
     quality = 0.95
     interval = 0.7
     API = "https://api.redtube.com/"
 
+    def referer(self) -> str:
+        return "https://www.redtube.com/"
+
+    def _search_html(self, q: str, page: int, sort: str) -> list[Item]:
+        params: dict = {"search": q, "page": page}
+        if sort == "hot":
+            params["ordering"] = "mostviewed"
+        elif sort == "new":
+            params["ordering"] = "newest"
+        elif sort == "long":
+            params["ordering"] = "longest"
+        txt = self.http.get_text("https://www.redtube.com/", params=params)
+        if _no_results(txt):
+            return []
+        starts = [m.start() for m in re.finditer(r'<li\b[^>]*class="[^"]*videoblock_list\b', txt)]
+        out, seen = [], set()
+        for i, pos in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 6500)
+            b = txt[pos:end]
+            vid = _first(r'data-video-id="(\d+)"', b)
+            if not vid or vid in seen:
+                continue
+            seen.add(vid)
+            title = _first(r'<img[^>]*alt="([^"]+)"', b) or _first(r'class="video_title"[^>]*>.*?<a[^>]*>([^<]+)<', b)
+            if not title:
+                continue
+            # 优先取 data-srcset 里的 2x 高清封面，其次 1x / data-o_thumb
+            srcset = _unescape(_first(r'data-srcset="([^"]+)"', b))
+            thumb = ""
+            if srcset:
+                urls = re.findall(r"(https?://\S+)", srcset)
+                thumb = urls[-1] if urls else ""
+            if not thumb:
+                thumb = _unescape(_first(r'data-o_thumb="(https?://[^"]+)"', b) or _first(r'data-src="(https?://[^"]+)"', b))
+            if "//original/" in thumb:
+                thumb = ""
+            preview = _unescape(_first(r'data-mediabook="(https?://[^"]+)"', b))
+            dur = _parse_duration(_first(r'class="duration"[^>]*>.*?(\d{1,2}:\d{2}(?::\d{2})?)', b))
+            views = _to_int(_first(r'class="video_count"[^>]*>.*?([\d.,]+[KMBkmb]?)\s*<', b))
+            author = _clean(_first(r'data-uploader-name="([^"]+)"', b)) or None
+            quality = "HD" if re.search(r'class="[^"]*hd-video[^"]*"|\b1080p\b|\b4K\b', b, re.I) else ""
+            out.append(Item(
+                uid="redtube:" + vid, source=self.name, id=vid, category=self.category,
+                title=_clean(title), url="https://www.redtube.com/" + vid,
+                embed="https://embed.redtube.com/?id=" + vid,
+                media=[preview] if preview else [], thumb=thumb,
+                duration=dur, views=views, author=author, quality=quality,
+            ))
+        return out
+
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
+        try:
+            items = self._search_html(q, page, sort)
+            if items:
+                return items
+        except Exception:
+            pass
         try:
             data = self.http.get_json(self.API, params={
                 "data": "redtube.Videos.searchVideos", "search": q,
@@ -794,11 +857,14 @@ class RedTubeAdapter(Adapter):
                 continue
             vid = str(v["video_id"])
             tags = [str(t.get("tag_name")) for t in (v.get("tags") or []) if isinstance(t, dict) and t.get("tag_name")]
+            thumb = _unescape(v.get("thumb") or v.get("default_thumb") or "")
+            if "/videos//original/" in thumb:
+                thumb = ""
             out.append(Item(
                 uid="redtube:" + vid, source=self.name, id=vid, category=self.category,
                 title=_clean(v.get("title") or ""), url=v.get("url") or ("https://www.redtube.com/" + vid),
                 embed=v.get("embed_url") or "",
-                thumb=_unescape(v.get("thumb") or v.get("default_thumb") or ""),
+                thumb=thumb,
                 duration=_parse_duration(v.get("duration")),
                 views=_to_int(v.get("views")), likes=_to_int(v.get("ratings")),
                 score=float(v.get("rating") or 0), tags=tags,
@@ -1348,7 +1414,12 @@ class NetflavAdapter(Adapter):
     name = "netflav"
     label = "Netflav · JAV"
     category = "jav"
-    hosts = ("netflav.com", "dmm.co.jp", "r18.com", "javcdn.com")
+    hosts = (
+        "netflav.com", "dmm.co.jp", "r18.com", "javcdn.com",
+        "jbkcdn.com", "7mmtv.tv", "7mmtv.sx", "1024cdn.sx",
+        "2024cdn.sx", "2026cdn.sx", "98avcdn.xyz", "javbooks.com",
+        "yescumplease.com",
+    )
     quality = 0.96
     interval = 0.6
 
@@ -1387,7 +1458,8 @@ class NetflavAdapter(Adapter):
             seen.add(vid)
             code = str(doc.get("code") or "").strip()
             title = _clean(doc.get("title") or code)
-            thumb = doc.get("preview") or ((doc.get("previewImages") or [""])[0])
+            preview_cands = [doc.get("preview") or "", *(doc.get("previewImages") or [])]
+            thumb = next((u for u in preview_cands if u and "jbkcdn." not in u.lower()), "")
             tags = [code] if code else []
             if doc.get("subtitled"):
                 tags.append("中文字幕")
@@ -1433,7 +1505,7 @@ class JavHDAdapter(Adapter):
     name = "javhd"
     label = "JAVHD"
     category = "jav"
-    hosts = ("javhdporn.net", "dmm.co.jp", "javcdn.com")
+    hosts = ("javhdporn.net", "dmm.co.jp", "javcdn.com", "pornfhd.com")
     quality = 0.9
     interval = 0.8
 
@@ -1464,7 +1536,12 @@ class JavHDAdapter(Adapter):
                 continue
             seen.add(pid)
             title = _first(r'title="([^"]+)"', b) or _first(r'<header[^>]*>.*?<span[^>]*>([^<]+)<', b)
-            thumb = _first(r'data-thumbs=\'(https?://[^,\']+)', b) or _first(r'data-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+            thumb_cands = [
+                _first(r'data-thumbs=\'(https?://[^,\']+)', b),
+                _first(r'data-src="(https?://[^"]+)"', b),
+                _first(r'<img[^>]*src="(https?://[^"]+)"', b),
+            ]
+            thumb = next((u for u in thumb_cands if u and "/404." not in u.lower()), "")
             dur = _parse_duration(_first(r'class="duration"[^>]*>([^<]+)<', b))
             views = _to_int(_first(r'class="views"[^>]*>([^<]+)<', b))
             out.append(Item(
@@ -1494,7 +1571,7 @@ class JavGGAdapter(Adapter):
         self.limiter.throttle(self.name, self.interval)
         url = f"https://javgg.net/page/{page}/" if page > 1 else "https://javgg.net/"
         try:
-            txt = self.http.get_text(url, params={"s": q})
+            txt = self.http.get_text(url, params={"s": q}, timeout=5)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return []
@@ -1777,18 +1854,23 @@ class RedGifsAdapter(Adapter):
         if not niches:
             return []
         out, seen = [], set()
-        for n in niches:
-            self.limiter.throttle(self.name, self.interval)
+        def _fetch_niche(n):
             try:
                 g = self.http.get_json(
                     self.API + "/v2/niches/%s/gifs" % urllib.parse.quote(n["id"], safe=""),
                     params={"count": 40, "page": page, "order": order},
                     headers=self._headers(),
                 )
-            except urllib.error.HTTPError:
-                continue
-            for raw in (g.get("gifs") or []):
-                it = self._item(raw)
+                return [self._item(raw) for raw in (g.get("gifs") or [])]
+            except Exception:
+                return []
+        if len(niches) == 1:
+            batches = [_fetch_niche(niches[0])]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(niches)) as ex:
+                batches = list(ex.map(_fetch_niche, niches))
+        for batch in batches:
+            for it in batch:
                 if it and it.uid not in seen:
                     seen.add(it.uid)
                     out.append(it)
@@ -2063,6 +2145,7 @@ class TelegramWebAdapter(Adapter):
         txt = self.http.get_text(
             "https://fr.search.yahoo.com/search",
             params={"p": f"{q} site:t.me", "vm": "p", "b": b_off},
+            timeout=5,
         )
         seen = set()
         for m in re.finditer(r'<div class="dd algo[^"]*"[^>]*>(.*?)</li>', txt, re.S):
@@ -2168,16 +2251,17 @@ class TelegramWebAdapter(Adapter):
         if not q:
             return []
         self.limiter.throttle(self.name, self.interval)
+        tasks = [lambda: self._tgramsearch(q, page), lambda: self._yahoo_tme(q, page)]
+        if page == 1 and (self.cfg.get("channels") or []):
+            tasks.insert(0, lambda: self._public_channels(q))
         items: list[Item] = []
-        for fn in (
-            lambda: self._public_channels(q) if page == 1 else [],
-            lambda: self._tgramsearch(q, page),
-            lambda: self._yahoo_tme(q, page),
-        ):
-            try:
-                items.extend(fn())
-            except Exception:
-                continue
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as ex:
+            futs = [ex.submit(fn) for fn in tasks]
+            for fut in futs:
+                try:
+                    items.extend(fut.result(timeout=9) or [])
+                except Exception:
+                    continue
         return items
 
 
@@ -2202,6 +2286,7 @@ class WebSearchAdapter(Adapter):
         txt = self.http.get_text(
             "https://fr.search.yahoo.com/search",
             params={"p": q, "vm": "p", "b": b_off},
+            timeout=5,
         )
         out, seen = [], set()
         for m in re.finditer(r'<div class="dd algo[^"]*"[^>]*>(.*?)</li>', txt, re.S):

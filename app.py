@@ -208,10 +208,10 @@ def _start_embedded_server(host: str, preferred_port: int) -> tuple[ThreadingHTT
     srv = None
     port = preferred_port
     try:
-        srv = ThreadingHTTPServer((host, preferred_port), server.Handler)
+        srv = server.PrismHTTPServer((host, preferred_port), server.Handler)
     except OSError:
         # 端口被旧版或其它程序占用时，自动挑一个空闲端口保证小应用必能打开
-        srv = ThreadingHTTPServer((host, 0), server.Handler)
+        srv = server.PrismHTTPServer((host, 0), server.Handler)
         port = srv.server_address[1]
     srv.daemon_threads = True
     t = threading.Thread(target=srv.serve_forever, name="prism-http", daemon=True)

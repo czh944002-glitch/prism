@@ -22,7 +22,8 @@ sys.dont_write_bytecode = True  # 防止生成 __pycache__ 导致 Chrome 拒绝�
 import threading
 import time
 import unicodedata
-from collections import Counter
+import ipaddress
+from collections import Counter, OrderedDict
 import urllib.parse
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,7 +66,7 @@ DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8765,
     "proxy": None,
-    "timeout": 18,
+    "timeout": 12,
     "cache_ttl": 300,
     "auto_translate": True,
     **subtitle_engine.SUBTITLE_CONFIG_DEFAULTS,
@@ -638,7 +639,10 @@ def _decode_item(js: str) -> dict | None:
         raw = json.loads(js)
         allowed = set(Item.__dataclass_fields__.keys())
         clean = {k: v for k, v in raw.items() if k in allowed}
-        return Item(**clean).to_dict()
+        it = Item(**clean)
+        if it.thumb:
+            _register_thumb(it.source, it.thumb)
+        return it.to_dict()
     except Exception:
         return None
 
@@ -672,9 +676,82 @@ def offline_search(q: str, tags: list[str], names: list[str]) -> list[dict]:
     return out
 
 
-_SEARCH_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=24, thread_name_prefix="prism-search")
+_SEARCH_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="prism-search")
+_BG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prism-bg")
 _CODE_SOURCES = {"noodlemag", "pornhub", "xvideos", "xnxx", "xhamster", "eporner", "porntrex",
                  "web_search", "web_video"}
+
+# 缩略图安全白名单（记录各适配器真实返回的封面 URL）与内存 LRU 缓存
+_ALLOWED_THUMBS_LOCK = threading.Lock()
+_ALLOWED_THUMBS: OrderedDict[tuple[str, str], float] = OrderedDict()
+_ALLOWED_THUMBS_MAX = 8000
+
+_THUMB_CACHE_LOCK = threading.Lock()
+_THUMB_CACHE: OrderedDict[str, tuple[float, int, str, bytes]] = OrderedDict()
+_THUMB_CACHE_MAX_ITEMS = 450
+_THUMB_CACHE_MAX_BYTES = 28 * 1024 * 1024
+_THUMB_CACHE_BYTES = 0
+_THUMB_CACHE_TTL = 1800.0
+
+
+def _register_thumb(source: str, url: str) -> None:
+    if not source or not url or not url.startswith(("http://", "https://")):
+        return
+    key = (source, url)
+    now = time.monotonic()
+    with _ALLOWED_THUMBS_LOCK:
+        _ALLOWED_THUMBS[key] = now
+        _ALLOWED_THUMBS.move_to_end(key)
+        while len(_ALLOWED_THUMBS) > _ALLOWED_THUMBS_MAX:
+            _ALLOWED_THUMBS.popitem(last=False)
+
+
+def _thumb_cache_get(url: str) -> tuple[int, str, bytes] | None:
+    now = time.monotonic()
+    with _THUMB_CACHE_LOCK:
+        hit = _THUMB_CACHE.get(url)
+        if not hit:
+            return None
+        ts, status, mime, body = hit
+        if now - ts > _THUMB_CACHE_TTL:
+            _THUMB_CACHE.pop(url, None)
+            global _THUMB_CACHE_BYTES
+            _THUMB_CACHE_BYTES = max(0, _THUMB_CACHE_BYTES - len(body))
+            return None
+        _THUMB_CACHE.move_to_end(url)
+        return status, mime, body
+
+
+def _thumb_cache_put(url: str, status: int, mime: str, body: bytes) -> None:
+    if not body or len(body) > 2 * 1024 * 1024:
+        return
+    global _THUMB_CACHE_BYTES
+    now = time.monotonic()
+    with _THUMB_CACHE_LOCK:
+        old = _THUMB_CACHE.pop(url, None)
+        if old:
+            _THUMB_CACHE_BYTES = max(0, _THUMB_CACHE_BYTES - len(old[3]))
+        _THUMB_CACHE[url] = (now, status, mime, body)
+        _THUMB_CACHE_BYTES += len(body)
+        while len(_THUMB_CACHE) > _THUMB_CACHE_MAX_ITEMS or _THUMB_CACHE_BYTES > _THUMB_CACHE_MAX_BYTES:
+            _, evicted = _THUMB_CACHE.popitem(last=False)
+            _THUMB_CACHE_BYTES = max(0, _THUMB_CACHE_BYTES - len(evicted[3]))
+
+
+def _sniff_image_mime(data: bytes) -> str:
+    if len(data) < 12:
+        return ""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[4:8] == b"ftyp" and any(tag in data[8:16] for tag in (b"avif", b"avis", b"mif1")):
+        return "image/avif"
+    return ""
 
 
 def _explicit_category(qs: dict) -> str:
@@ -750,7 +827,7 @@ def search_events(qs: dict, stream: bool = True):
     auto = str(qs.get("auto_translate", STATE.cfg.get("auto_translate", True))).lower() not in ("0", "false", "off")
     adapters = STATE.adapters
     zone = _detect_zone(qs, adapters)
-    need_ja = zone in ("jav", "anime3d")
+    need_ja = zone in ("all", "jav", "anime3d")
     tr = STATE.translator.expand_query(query, enabled=auto, need_ja=need_ja, zone=zone)
     intent = tr["intent"]
     names = _sources(qs, intent)
@@ -809,10 +886,15 @@ def search_events(qs: dict, stream: bool = True):
 
     futures = {_SEARCH_POOL.submit(collect, n): n for n in names}
     result = {"items": [], "total": 0, "dedup_count": 0}
+    last_emit = 0.0
+    emitted_any = False
+    pending_batch = None
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + (18 if zone == "telegram" else 11)
         while futures:
-            done, _ = concurrent.futures.wait(futures, timeout=max(0, deadline - time.monotonic()),
+            # 全网并发模式下，若已有 18 个以上源返回，不再为极少数卡顿/500 慢源苦等超过 5.5s
+            eff_deadline = min(deadline, started + 5.5) if (zone == "all" and len(stats) >= 18) else deadline
+            done, _ = concurrent.futures.wait(futures, timeout=max(0, eff_deadline - time.monotonic()),
                                                return_when=concurrent.futures.FIRST_COMPLETED)
             for future in done or list(futures):
                 name = futures.pop(future)
@@ -830,14 +912,28 @@ def search_events(qs: dict, stream: bool = True):
                 stats[name] = {"source": name, "source_name": label, "count": len(rows), "raw": raw,
                                "filtered": raw - len(rows), "ms": ms, "elapsed_ms": ms,
                                "ok": not error, "error": error}
-                # 首批卡片出现时就可以收藏，即使后续更高画质版本成为主卡。
-                if not offline:
-                    persist_items([r.item for r in rows])
-                if stream or not futures:
+                for r in rows:
+                    if r.item.thumb:
+                        _register_thumb(r.item.source, r.item.thumb)
+                if not offline and rows:
+                    _BG_POOL.submit(persist_items, [r.item for r in rows])
+                pending_batch = (name, label, stats[name])
+
+            if stream and pending_batch:
+                now_m = time.monotonic()
+                has_items = any(per_source.values())
+                should_emit = (not emitted_any and has_items) or (now_m - last_emit >= 0.28) or (not futures)
+                if should_emit:
                     result = snapshot()
-                if stream:
-                    yield "batch", {**result, "source": name, "source_name": label, "stat": stats[name],
+                    b_name, b_label, b_stat = pending_batch
+                    pending_batch = None
+                    last_emit = now_m
+                    if result["items"]:
+                        emitted_any = True
+                    yield "batch", {**result, "source": b_name, "source_name": b_label, "stat": b_stat,
                                     "completed": len(stats), "total_sources": len(names)}
+            elif not stream and not futures:
+                result = snapshot()
     finally:
         for future in futures:
             future.cancel()
@@ -948,7 +1044,18 @@ def api_resolve(params: dict) -> dict:
     }
 
 
-def _host_ok(url: str, ad: Adapter) -> bool:
+def _is_public_hostname(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or h == "localhost" or h.endswith(".local") or h.endswith(".internal"):
+        return False
+    try:
+        ip = ipaddress.ip_address(h)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+    except ValueError:
+        return "." in h
+
+
+def _host_ok(url: str, ad: Adapter, allow_issued_thumb: bool = False) -> bool:
     try:
         p = urllib.parse.urlparse(url)
     except Exception:
@@ -958,7 +1065,15 @@ def _host_ok(url: str, ad: Adapter) -> bool:
             or any(ord(c) < 32 for c in url)):
         return False
     host = p.hostname.lower()
-    return any(host == h or host.endswith("." + h) for h in ad.hosts)
+    if not _is_public_hostname(host):
+        return False
+    if any(host == h or host.endswith("." + h) for h in ad.hosts):
+        return True
+    if allow_issued_thumb:
+        with _ALLOWED_THUMBS_LOCK:
+            if (ad.name, url) in _ALLOWED_THUMBS:
+                return True
+    return False
 
 
 _HOST = re.compile(r"([a-z0-9.-]+|\[[a-f0-9:]+\])(?::([0-9]{1,5}))?", re.I | re.ASCII)
@@ -1025,15 +1140,16 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _send(self, status: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache)
-        self.end_headers()
         try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            # 浏览器取消缩略图/预览请求、关闭标签页时 Windows 抛 WinError 10053，正常现象
+            self.close_connection = True
 
     def _json(self, obj, status: int = 200) -> None:
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
@@ -1339,16 +1455,28 @@ class Handler(BaseHTTPRequestHandler):
         assert STATE
         url = qs.get("u", "")
         ad = STATE.adapters.get(qs.get("s", ""))
-        if not ad or not _host_ok(url, ad):
+        if not ad or not _host_ok(url, ad, allow_issued_thumb=not stream):
             return self._json({"error": "host not allowed"}, 400)
+        if not stream:
+            cached = _thumb_cache_get(url)
+            if cached:
+                return self._send(cached[0], cached[2], cached[1], "public, max-age=86400")
         headers = {**ad.asset_headers(), "Accept-Encoding": "identity",
                    "Accept": "*/*" if stream else "image/avif,image/webp,image/*,*/*;q=0.8"}
         if stream and self.headers.get("Range"):
             headers["Range"] = self.headers["Range"]
         started = False
+        orig_host = (urllib.parse.urlparse(url).hostname or "").lower()
+        def _redir_ok(u: str) -> bool:
+            if _host_ok(u, ad, allow_issued_thumb=not stream):
+                return True
+            if not stream:
+                p = urllib.parse.urlparse(u)
+                h = (p.hostname or "").lower()
+                return p.scheme in ("http", "https") and _is_public_hostname(h) and (h == orig_host or h.endswith("." + orig_host))
+            return False
         try:
-            with STATE.http.asset(url, headers, 45 if stream else 18,
-                                  lambda u: _host_ok(u, ad)) as (status, upstream, chunks):
+            with STATE.http.asset(url, headers, 45 if stream else 12, _redir_ok) as (status, upstream, chunks):
                 if not 200 <= status < 300:
                     self.send_response(status)
                     if upstream.get("Content-Range"):
@@ -1361,8 +1489,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not mime.startswith(("video/", "audio/", "image/")) or mime == "image/svg+xml":
                     mime = "application/octet-stream"
                 if not stream:
-                    if not mime.startswith("image/"):
-                        return self._json({"error": "expected image thumbnail"}, 502)
                     limit = 10 * 1024 * 1024
                     if int(upstream.get("Content-Length") or 0) > limit:
                         return self._json({"error": "thumbnail too large"}, 413)
@@ -1371,7 +1497,14 @@ class Handler(BaseHTTPRequestHandler):
                         if len(body) + len(chunk) > limit:
                             return self._json({"error": "thumbnail too large"}, 413)
                         body.extend(chunk)
-                    return self._send(status, body, mime, "public, max-age=86400")
+                    raw_bytes = bytes(body)
+                    if not mime.startswith("image/"):
+                        sniffed = _sniff_image_mime(raw_bytes)
+                        if not sniffed:
+                            return self._json({"error": "expected image thumbnail"}, 502)
+                        mime = sniffed
+                    _thumb_cache_put(url, status, mime, raw_bytes)
+                    return self._send(status, raw_bytes, mime, "public, max-age=86400")
 
                 self.send_response(status)
                 self.send_header("Content-Type", mime)
@@ -1392,12 +1525,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(exc)}, 403 if isinstance(exc, PermissionError) else 502)
 
 
+class PrismHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main() -> None:
     global STATE
     STATE = build_state()
     host = os.environ.get("PRISM_HOST") or STATE.cfg.get("host") or "127.0.0.1"
     port = int(os.environ.get("PRISM_PORT") or STATE.cfg.get("port") or 8765)
-    srv = ThreadingHTTPServer((host, port), Handler)
+    srv = PrismHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     print(
         f"[Prism 2.0] http://{host}:{port}  sources={len(STATE.adapters)} "

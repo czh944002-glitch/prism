@@ -385,6 +385,48 @@ ZH_EN_DICT: dict[str, str] = {
     "春丽": "chun li",
     "初音": "hatsune miku",
     "时崎狂三": "kurumi tokisaki",
+    "大阴蒂": "big clit",
+    "阴蒂": "clit",
+    "肛交": "anal",
+    "爆菊": "anal",
+    "巨根": "big cock",
+    "大鸡巴": "big cock",
+    "黑人": "bbc",
+    "舔逼": "pussy licking",
+    "口爆": "cum in mouth",
+    "吞精": "cum swallow",
+    "手交": "handjob",
+    "打飞机": "handjob",
+    "女同": "lesbian",
+    "乳环": "nipple piercing",
+    "阴环": "clit piercing",
+    "乳头": "nipples",
+    "大奶": "big tits",
+    "大屁股": "big ass",
+    "肥臀": "big ass",
+    "丝足": "nylon feet",
+    "美足": "feet",
+    "足控": "foot fetish",
+    "恋足": "foot fetish",
+    "舔脚": "foot worship",
+    "榨精": "milking",
+    "魅魔": "succubus",
+    "精灵": "elf",
+    "肌肉女": "muscular woman",
+    "双胞胎": "twins",
+    "孕妇": "pregnant",
+    "双马尾": "twintails",
+    "高跟鞋": "high heels",
+    "瑜伽裤": "yoga pants",
+    "泡泡浴": "soapland",
+    "女警": "policewoman",
+    "恶堕": "corruption",
+    "母狗": "submissive",
+    "多p": "gangbang",
+    "多P": "gangbang",
+    "轮奸": "gangbang",
+    "野外": "outdoor",
+    "车震": "car sex",
 }
 
 # 额外英文同义候选（仅用于相关度打分，不污染海外站主搜索串）
@@ -448,6 +490,14 @@ ZH_EN_EXTRA: dict[str, list[str]] = {
     "通宵": ["until morning", "all night"],
     "过夜": ["stay over", "overnight"],
     "睡觉": ["sleeping", "sleep"],
+    "大阴蒂": ["big clit", "huge clit", "large clit", "big clitoris", "large clitoris", "clitoris", "clit"],
+    "阴蒂": ["clitoris", "clit"],
+    "白虎": ["shaved pussy", "hairless pussy", "smooth pussy", "bald pussy"],
+    "肛交": ["anal sex", "ass fuck", "buttfuck"],
+    "舔逼": ["cunnilingus", "eating pussy", "pussy lick"],
+    "巨根": ["big dick", "huge cock", "bbc"],
+    "肌肉女": ["muscle girl", "muscular", "fitgirl"],
+    "丝足": ["stockings feet", "pantyhose feet", "nylon footjob"],
     "睡着": ["sleeping", "asleep"],
 }
 
@@ -702,6 +752,23 @@ ZH_JA_DICT: dict[str, list[str]] = {
     "春丽": ["春麗"],
     "初音": ["初音ミク", "ミク"],
     "时崎狂三": ["時崎狂三", "狂三"],
+    "大阴蒂": ["デカクリ", "肥大クリトリス", "クリトリス", "大陰蒂"],
+    "阴蒂": ["クリトリス", "クリ"],
+    "肛交": ["アナル", "アナルセックス"],
+    "巨根": ["巨根", "デカチン"],
+    "舔逼": ["クンニ"],
+    "吞精": ["ごっくん"],
+    "口爆": ["口内射精"],
+    "手交": ["手コキ"],
+    "女同": ["レズ", "レズビアン"],
+    "魅魔": ["サキュバス"],
+    "精灵": ["エルフ"],
+    "孕妇": ["妊婦"],
+    "双胞胎": ["双子"],
+    "泡泡浴": ["ソープ", "ソープランド"],
+    "女警": ["婦警", "女警"],
+    "高跟鞋": ["ハイヒール"],
+    "瑜伽裤": ["ヨガパンツ"],
 }
 
 # 常见女优 简体→日文汉字/假名/艺名 词典（覆盖 65+ 位高频女优）
@@ -1025,18 +1092,42 @@ def _terms(text: str):
         yield word, "unknown"
 
 
+# 知名中文创作者/厂牌（保护原名，避免被 GTX 强行直译成奇怪英文）
+_KNOWN_CREATORS_ZH = frozenset({
+    "柚子猫", "玩偶姐姐", "蠢沫沫", "腐团儿", "轩子巨2兔", "奈汐酱", "樱井宁宁", "桜井宁宁",
+    "白桃少女", "鸡腿诺", "咬一口兔娘", "走路摇", "抖娘利世", "水淼", "小水水", "小恩雅",
+    "台北娜娜", "饼干姐姐", "夏晴子", "果果", "米娜", "菌烨", "河野华", "肉扣热热子",
+    "甜心宝贝", "唐伯虎", "麻豆", "糖心", "天美", "星空", "果冻", "精东", "蜜桃", "乌鸦",
+})
+
+_CREATOR_HANDLE_SUFFIXES = (
+    "姐姐", "妹妹", "酱", "猫", "兔", "姬", "娘", "宝宝", "女神", "少女", "小姐", "学姐", "学妹",
+)
+
+_EN_ALIAS_STOP = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "into", "over", "under",
+    "very", "big", "huge", "large", "small", "little", "long", "short", "high",
+    "good", "best", "real", "free", "full", "sexy", "cute", "hot", "nice", "new",
+    "girl", "woman", "women", "lady", "female", "male", "man", "men", "video",
+    "porn", "sex", "xxx", "adult", "movie", "clip", "part", "time",
+})
+
+
 def _is_short_creator_zh(word: str, in_title_query: bool, zone: str) -> bool:
-    """判断未知中文 token 是否属于真正的短创作者名（而非标题/剧情词）。"""
+    """仅对明确的中国创作者/厂牌或带典型昵称后缀的短词做创作者保护，
+    避免把『大阴蒂』『肌肉女』『透明雨衣』等未收录的普通中文搜片词误判为人名而跳过翻译。"""
     if zone == "jav" or in_title_query:
         return False
     if not (CJK_RE.search(word) or KANA_RE.search(word)):
         return False
     if _TITLE_FUNC_RE.search(word):
         return False
+    if word in _KNOWN_CREATORS_ZH:
+        return True
     cjk_len = len(CJK_RE.findall(word))
-    if cjk_len > 0:
-        return 2 <= cjk_len <= 4
-    return 2 <= len(word) <= 6
+    if 3 <= cjk_len <= 5 and any(word.endswith(sfx) for sfx in _CREATOR_HANDLE_SUFFIXES):
+        return True
+    return False
 
 
 def _term_priority(meta: dict) -> int:
@@ -1309,6 +1400,10 @@ class AutoTranslator:
                     if gtx_en:
                         en_primary = gtx_en
                         en_list = [gtx_en]
+                        # 若 GTX 译出多词短语（如 "large clitoris"），补充核心名词到匹配表，提升海外站标题召回
+                        parts_en = [p for p in re.findall(r"[A-Za-z][A-Za-z0-9'-]*", gtx_en) if len(p) >= 5 and p.lower() not in _EN_ALIAS_STOP]
+                        if len(gtx_en.split()) >= 2:
+                            en_list = _dedup_list([gtx_en, *parts_en])
                 if translate and need_ja and CJK_RE.search(word) and not word.startswith("@") and word not in unknown_names:
                     gtx_ja = gtx_ja_map.get(word, "")
                     if gtx_ja and gtx_ja != word:
