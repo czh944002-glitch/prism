@@ -89,6 +89,8 @@ def _no_results(text: str) -> bool:
     return bool(re.search(
         r"\bnothing\s+found\b|\b(?:no|0)\s+(?:search\s+|matching\s+)?(?:results?|videos?|matches)\b"
         r"|\b(?:couldn['’]t|didn['’]t|could not|did not)\s+find\b"
+        r"|\b(?:your search|this query).{0,90}\b(?:returned no|did not match|yielded no)\b"
+        r"|\b(?:videos?|results?)\s+(?:were\s+)?not found\b"
         r"|无搜索结果|没有找到|未找到|暂无相关", visible, re.I))
 
 
@@ -237,29 +239,16 @@ def _tag_slug(q: str, sep: str = "-") -> str:
     return sep.join(words)
 
 
-def _stamp_tag(items: list["Item"], tag_label: str) -> list["Item"]:
-    """为来自站点原生标签页的结果打上真实标签标记。"""
-    lbl = (tag_label or "").strip()
-    if not lbl:
-        return items
-    for it in items:
-        if lbl not in it.tags:
-            it.tags.append(lbl)
-        if "__native_tag__" not in it.tags:
-            it.tags.append("__native_tag__")
-    return items
-
-
 def _merge_search_and_tag(search_fn, tag_fn, match_mode: str, tag_label: str) -> list["Item"]:
     """按 match_mode 调度普通搜索与原生标签页：
     - 'tags': 优先直走原生标签页；
-    - 'smart': 并行跑普通搜索 + 原生标签页，按 uid 合并并保留标签标记（零额外串行延迟）；
+    - 'smart': 并行跑普通搜索 + 原生标签页，按 uid 合并原站提供的标签；
     - 'title': 仅跑普通搜索。
     """
     if match_mode == "title" or not tag_label:
         return search_fn()
     if match_mode == "tags":
-        tagged = _stamp_tag(tag_fn() or [], tag_label)
+        tagged = tag_fn() or []
         return tagged if tagged else search_fn()
     # smart 模式：并行双轨抓取，既拿标题命中也拿纯标签命中
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
@@ -273,14 +262,14 @@ def _merge_search_and_tag(search_fn, tag_fn, match_mode: str, tag_label: str) ->
         except Exception as exc:
             s_err = exc
         try:
-            t_items = _stamp_tag(f_t.result(timeout=10) or [], tag_label)
+            t_items = f_t.result(timeout=10) or []
         except Exception as exc:
             t_err = exc
     if not s_items and not t_items and (s_err or t_err):
         raise (s_err or t_err)
     by_uid: dict[str, Item] = {}
     order: list[str] = []
-    # 先保留搜索结果顺序，再用原生标签页补齐标签标记与纯标签命中项
+    # 标签页可能重定向到首页或按 OR 返回，不能将查询串回填为每个视频的标签。
     for it in s_items:
         if it and it.uid not in by_uid:
             by_uid[it.uid] = it
@@ -604,7 +593,7 @@ class PornHubAdapter(Adapter):
                 return []
             raise
         main = re.search(r"""<ul\b[^>]*\bid=["']videoSearchResult["'][^>]*>(.*?)</ul>""", txt, re.I | re.S)
-        if not main:
+        if not main or _no_results(txt):
             return []
         txt = main[1]
         positions = [m.start() for m in re.finditer(r'<li\b[^>]*class="[^"]*\bpcVideoListItem\b', txt)]
@@ -649,6 +638,8 @@ class XtubesAdapter(Adapter):
     interval = 0.8
 
     def _parse_html(self, txt: str) -> list[Item]:
+        if _no_results(txt):
+            return []
         positions = [m.start() for m in re.finditer(r'<div id="video_', txt)]
         out, seen = [], set()
         for i, pos in enumerate(positions):
@@ -798,7 +789,12 @@ class XHamsterAdapter(Adapter):
         elif sort == "long":
             params["sort"] = "duration"
         txt = self.http.get_text("https://xhamster.com/search/" + urllib.parse.quote(q, safe=""), params=params)
-        return self._parse_html(txt)
+        rows = self._parse_html(txt)
+        # 该站可能给不存在的账号/标识符返回“100 Results”和整页热门。
+        if re.fullmatch(r"[a-zA-Z0-9_]{8,}", q) and not any(
+                q.casefold() in (it.title + " " + (it.author or "")).casefold() for it in rows):
+            return []
+        return rows
 
     def _search_tag(self, q: str, page: int) -> list[Item]:
         slug = _tag_slug(q, "-")
@@ -837,6 +833,8 @@ class EpornerAdapter(Adapter):
         return "https://www.eporner.com/"
 
     def _parse_html(self, txt: str) -> list[Item]:
+        if _no_results(txt):
+            return []
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div class="mb[^"]*"[^>]*data-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -1179,6 +1177,8 @@ class TnaFlixAdapter(Adapter):
         q = (q or "").strip() or "porn"
         self.limiter.throttle(self.name, self.interval)
         txt = self.http.get_text("https://www.tnaflix.com/search", params={"what": q, "page": page})
+        if _no_results(txt):
+            return []
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'data-vid="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -1216,6 +1216,8 @@ class PornTrexAdapter(Adapter):
         return "https://www.porntrex.com/"
 
     def _parse_html(self, txt: str) -> list[Item]:
+        if _no_results(txt):
+            return []
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'data-item-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):
@@ -1376,7 +1378,7 @@ class MissAVAdapter(Adapter):
         core_ja = (tr or {}).get("core_ja") or (ja.split() if ja else [])
         core_zh = (tr or {}).get("core_zh") or []
         is_title = bool(intent.get("is_title")) or len(core_ja) >= 2
-        ja_pair = " ".join(core_ja[:2]).strip() if len(core_ja) >= 2 else ja
+        ja_pair = (tr or {}).get("ai_ja") or (" ".join(core_ja[:2]).strip() if len(core_ja) >= 2 else ja)
         ja_single = core_ja[0].strip() if core_ja else ja
         zh_pair = " ".join(core_zh[:2]).strip() if len(core_zh) >= 2 else (orig if len(orig) <= 10 else "")
         zh_single = core_zh[0].strip() if core_zh else (orig if len(orig) <= 10 else "")
@@ -2086,6 +2088,8 @@ class EroMeAdapter(Adapter):
             if e.code == 404:
                 return []
             raise
+        if _no_results(txt):
+            return []
         starts = [m.start() for m in re.finditer(r'id="album-(\d+)"', txt)]
         out, seen = [], set()
         for i, pos in enumerate(starts):
@@ -2312,6 +2316,8 @@ class RedGifsAdapter(Adapter):
                         params={"search_text": q, "query": q, "count": 48, "page": page, "order": order},
                         headers=hdrs,
                     )
+                    if d.get("noResults") or str(d.get("total")) == "0":
+                        return []
                     found = [it for it in (self._item(g) for g in (d.get("gifs") or [])) if it]
                     if found:
                         return found
@@ -2321,12 +2327,10 @@ class RedGifsAdapter(Adapter):
                         hdrs = self._headers(force_temp=True)
                         continue
                     break
+            # 有明确查询时，空结果不能用最后一个词或热门频道补齐。
+            return []
         self.limiter.throttle(self.name, self.interval)
-        # 回退到 niches：多词时取核心词避免 niches tags 精确匹配落空
-        niche_tag = q.split()[-1] if (q and " " in q) else q
         params = {"count": 6, "page": 1}
-        if niche_tag:
-            params["tags"] = niche_tag
         d = {}
         for attempt in range(2):
             try:
@@ -2407,6 +2411,8 @@ class IwaraAdapter(Adapter):
                 "https://api.iwara.tv/search",
                 params={"type": "videos", "query": q, "page": max(0, page - 1)},
             )
+            if data.get("noResults") or str(data.get("count")) == "0":
+                return []
         else:
             s_map = {"hot": "views", "new": "date"}.get(sort, "trending")
             data = self.http.get_json(
@@ -2465,6 +2471,8 @@ class Rule34VideoAdapter(Adapter):
         return "https://rule34video.com/"
 
     def _parse_html(self, txt: str) -> list[Item]:
+        if _no_results(txt):
+            return []
         starts = [(m.start(), m.group(1)) for m in re.finditer(r'data-video-card-id="(\d+)"', txt)]
         out, seen = [], set()
         for i, (pos, vid) in enumerate(starts):

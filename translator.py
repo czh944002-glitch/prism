@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""搜索意图与简/繁/日/英跨语言词典扩展。仅在按需日文扩展或翻译标题时调用 GTX。"""
+"""搜索意图与简/繁/日/英跨语言扩展。词典优先，可选并发 GTX 与意图改写。"""
 from __future__ import annotations
 
 import concurrent.futures
@@ -17,15 +17,19 @@ import unicodedata
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 KANA_RE = re.compile(r"[\u3040-\u30ff]")
 JAV_CODE_RE = re.compile(
-    r"(?<![a-z0-9])(?!(?:part|vol|ep|scene|hd|uhd|full|top|video|vr|mp)[-_ ]?\d)"
-    r"(?:FC2[-_\s]?PPV[-_\s]?\d{5,8}|[a-z]{2,6}[-_\s]?\d{2,6}|"
+    r"(?<![a-z0-9@])(?!(?:part|vol|ep|scene|hd|uhd|full|top|video|vr|mp|ff|rule|page|post|id|album|watch)[-_ ]?\d)"
+    r"(?:FC2[-_\s]?(?:PPV[-_\s]?)?\d{5,8}|[a-z]{2,6}[-_\s]?\d{2,6}|"
     r"\d{6}[-_]\d{2,3})(?![a-z0-9])",
     re.I | re.ASCII,
 )
 
 
 def normalize_code(code: str) -> str:
-    return re.sub(r"[-_\s]", "", code).upper()
+    compact = re.sub(r"[-_\s]", "", code).upper()
+    fc = re.fullmatch(r"FC2(?:PPV)?(\d{5,8})", compact)
+    if fc:
+        return "FC2" + str(int(fc[1]))
+    return re.sub(r"^([A-Z]+)0+(?=\d)", r"\1", compact)
 
 
 # --------------------------------------------------------------------------- #
@@ -335,8 +339,34 @@ ZH_EN_DICT: dict[str, str] = {
     "体操服": "gym uniform",
     "瑜伽": "yoga",
     "偷拍": "voyeur",
-    "国产": "chinese amateur",
-    "國產": "chinese amateur",
+    "国产": "chinese",
+    "國產": "chinese",
+    "华语": "chinese",
+    "大陆": "chinese",
+    "网红": "influencer",
+    "主播": "streamer",
+    "私拍": "homemade",
+    "自拍": "selfie",
+    "角色扮演": "cosplay",
+    "cos": "cosplay",
+    "二次元": "anime",
+    "动画": "animation",
+    "金发": "blonde",
+    "棕发": "brunette",
+    "拉丁裔": "latina",
+    "瑜伽教练": "yoga instructor",
+    "办公室女郎": "office lady",
+    "健身房": "gym",
+    "会议室": "meeting room",
+    "沙滩": "beach",
+    "油压": "oil massage",
+    "精油按摩": "oil massage",
+    "按摩师": "masseuse",
+    "吊带袜": "garter stockings",
+    "长筒袜": "stockings",
+    "皮衣": "leather",
+    "包臀裙": "pencil skirt",
+    "汉服": "hanfu",
     "台湾": "taiwanese",
     "日本": "japanese",
     "韩国": "korean",
@@ -352,13 +382,21 @@ ZH_EN_DICT: dict[str, str] = {
     "同人": "doujin",
     "写真": "gravure cosplay",
     "套图": "photobook",
-    "反差": "amateur",
-    "反差婊": "amateur",
+    "反差": "contrast",
+    "反差婊": "contrast",
     "露出": "public flashing",
     "户外": "outdoor",
     "温泉": "onsen",
     "按摩": "massage",
     "原神": "genshin impact",
+    "最终幻想": "final fantasy",
+    "尼尔": "nier",
+    "尼尔机械纪元": "nier automata",
+    "艾达王": "ada wong",
+    "萨姆斯": "samus",
+    "劳拉": "lara croft",
+    "守望先锋": "overwatch",
+    "生化危机": "resident evil",
     "崩坏": "honkai",
     "崩铁": "honkai star rail",
     "星穹铁道": "honkai star rail",
@@ -379,8 +417,7 @@ ZH_EN_DICT: dict[str, str] = {
     "芙宁娜": "furina",
     "申鹤": "shenhe",
     "蒂法": "tifa",
-    "2b": "2b nier",
-    "2B": "2b nier",
+    "2b": "2b",
     "不知火舞": "mai shiranui",
     "春丽": "chun li",
     "初音": "hatsune miku",
@@ -471,8 +508,23 @@ ZH_EN_DICT: dict[str, str] = {
 
 # 额外英文同义候选（仅用于相关度打分，不污染海外站主搜索串）
 ZH_EN_EXTRA: dict[str, list[str]] = {
-    "黑丝": ["pantyhose", "black pantyhose", "stockings"],
-    "白丝": ["white pantyhose", "stockings"],
+    "黑丝": ["black pantyhose", "black tights", "black nylons", "black thigh highs"],
+    "白丝": ["white pantyhose", "white tights", "white thigh highs"],
+    "国产": ["china", "mainland chinese", "中国", "中國", "大陆", "大陸"],
+    "欧美": ["european", "american"],
+    "反差": ["contrasting", "double life", "fancha"],
+    "主播": ["camgirl", "webcam model"],
+    "私拍": ["amateur", "home video"],
+    "按摩": ["masseuse", "masseur"],
+    "空姐": ["flight attendant"],
+    "金发": ["blond"],
+    "办公室": ["workplace"],
+    "雷电将军": ["raiden ei", "raiden", "raidenshogun"],
+    "原神": ["genshin", "genshinimpact"],
+    "最终幻想": ["ff7", "ffvii", "ff vii", "ff 7", "final fantasy vii"],
+    "尼尔": ["nier automata", "nierautomata"],
+    "蒂法": ["tifa lockhart", "tifalockhart"],
+    "动漫": ["anime", "hentai", "animation"],
     "丝袜": ["pantyhose", "tights"],
     "人妻": ["married woman", "wife", "housewife", "milf"],
     "温泉": ["hot spring", "hot springs"],
@@ -485,11 +537,11 @@ ZH_EN_EXTRA: dict[str, list[str]] = {
     "学生": ["student", "jk"],
     "ol": ["ol", "office"],
     "OL": ["ol", "office"],
-    "女上司": ["boss", "female boss", "supervisor"],
+    "女上司": ["lady boss", "female supervisor", "boss lady"],
     "上司": ["boss", "supervisor", "manager"],
     "部下": ["junior", "subordinate", "coworker"],
     "下属": ["junior", "subordinate", "coworker"],
-    "出差": ["business trip", "trip"],
+    "出差": ["business trip", "work trip"],
     "同住": ["share room", "shared room", "same room", "room sharing"],
     "同房": ["share room", "shared room", "same room", "room sharing"],
     "合住": ["share room", "shared room", "room sharing"],
@@ -557,7 +609,16 @@ ZH_EN_EXTRA: dict[str, list[str]] = {
 
 # 中→日高频媒体题材与二次元词典（首项为最常用的日文检索主词）
 ZH_JA_DICT: dict[str, list[str]] = {
-    "黑丝": ["黒スト", "パンスト", "黒タイツ", "ストッキング"],
+    "黑丝": ["黒スト", "黒タイツ", "黒パンスト"],
+    "最终幻想": ["ファイナルファンタジー"],
+    "尼尔": ["ニーア"],
+    "动画": ["アニメ", "アニメーション"],
+    "角色扮演": ["コスプレ"],
+    "国产": ["中国産", "中国人"],
+    "欧美": ["欧米"],
+    "精油按摩": ["オイルマッサージ"],
+    "吊带袜": ["ガーターストッキング"],
+    "健身房": ["ジム"],
     "白丝": ["白スト", "白タイツ", "ニーハイ"],
     "肉丝": ["パンスト", "肌色ストッキング", "ストッキング"],
     "渔网袜": ["網タイツ", "ガーター"],
@@ -638,7 +699,7 @@ ZH_JA_DICT: dict[str, list[str]] = {
     "催眠": ["催眠", "洗脳"],
     "时间停止": ["時間停止", "時止め"],
     "未亡人": ["未亡人", "喪服"],
-    "女上司": ["女上司", "上司", "OL"],
+    "女上司": ["女上司", "女性上司"],
     "上司": ["上司", "女上司"],
     "部下": ["部下", "後輩"],
     "下属": ["部下", "後輩"],
@@ -1030,6 +1091,97 @@ _ALL_DICT_KEYS = set(_ZH_EN_LC) | set(_ZH_JA_LC) | set(_ACTRESS_LC)
 ORIGINAL_SOURCES = {"tg_jisou", "tg_web", "web_search", "mrds", "missav", "jable", "123av", "netflav", "javhd", "javgg"}
 _EN_WORDS = {word for phrase in ZH_EN_DICT.values() for word in phrase.split()}
 _EN_WORDS.update({"cosplay", "porn", "video", "asian", "jav", "anime", "solo", "homemade", "hd"})
+_EN_ALIASES = {
+    "stockings": ["pantyhose", "tights", "nylons", "絲襪", "丝袜", "ストッキング", "パンスト"],
+    "office": ["workplace", "办公室", "辦公室", "オフィス"],
+    "massage": ["masseuse", "masseur", "按摩", "マッサージ"],
+    "milf": ["熟女", "人妻", "少妇", "少婦"],
+    "cosplay": ["cos", "coser", "角色扮演", "コスプレ"],
+    "anime": ["hentai", "アニメ", "动画", "动漫"],
+    "hentai": ["anime", "アニメ", "里番"],
+    "teacher": ["教师", "教師", "老师", "老師"],
+    "nurse": ["护士", "護士", "ナース"],
+    "maid": ["女仆", "女僕", "メイド"],
+    "chinese": ["国产", "國產", "华语", "華語"],
+    "black stockings": ["black pantyhose", "black tights", "黒スト", "黑丝", "黑絲"],
+    "office lady": ["ol", "办公室女郎", "辦公室女郎"],
+    "female boss": ["lady boss", "女上司", "女性上司"],
+    "big tits": ["巨乳", "爆乳"],
+    "raiden shogun": ["raiden ei", "雷电将军", "雷電将軍", "雷電將軍", "raidenshogun"],
+    "genshin impact": ["genshin", "原神", "genshinimpact"],
+    "final fantasy": ["最终幻想", "最終幻想", "ff7", "ffvii", "ファイナルファンタジー"],
+    "tifa": ["蒂法", "ティファ", "tifalockhart"],
+    "genshin": ["原神", "genshinimpact"],
+    "raiden": ["雷电将军", "雷電将軍", "雷電將軍", "raidenshogun"],
+    "nier": ["尼尔", "尼爾", "ニーア", "nierautomata"],
+}
+_EN_WORDS.update(_EN_ALIASES)
+_ZH_ALIASES = {
+    "黑丝": ["黑色丝袜", "黑色絲襪", "黑色連褲襪", "黑色裤袜"],
+    "白丝": ["白色丝袜", "白色絲襪", "白色連褲襪"],
+    "丝袜": ["连裤袜", "連褲襪", "裤袜", "褲襪"],
+}
+_CHARACTERS = frozenset({
+    "tifa", "raiden shogun", "2b", "ganyu", "hu tao", "yae miko", "keqing", "furina", "shenhe",
+    "mai shiranui", "chun li", "hatsune miku", "kurumi tokisaki", "ada wong", "lara croft", "samus",
+})
+_GAMES = frozenset({
+    "genshin impact", "final fantasy", "nier", "nier automata", "honkai", "honkai star rail",
+    "zenless zone zero", "blue archive", "azur lane", "arknights", "nikke", "wuthering waves",
+    "overwatch", "resident evil",
+})
+_EXCLUSION_GROUPS = (
+    ("欧美", "歐美", "欧米", "western", "european", "american"),
+    ("动画", "動畫", "动漫", "動漫", "二次元", "里番", "アニメ", "アニメーション",
+     "anime", "hentai", "3d", "3dcg", "animation", "animated", "mmd"),
+    ("国产", "國產", "华语", "華語", "中国", "中國", "chinese", "china"),
+    ("日本", "日系", "japanese", "jav"),
+    ("韩国", "韓國", "韓国", "korean"),
+)
+
+
+def _parse_query(text: str) -> tuple[str, list[str], list[str]]:
+    excluded, exact = [], []
+
+    def parse(m):
+        value = (m[1] or m[2] or "").strip()
+        if not m[0].startswith("-"):
+            exact.append(value)
+            return value
+        word = value.lower()
+        aliases = next((g for g in _EXCLUSION_GROUPS if word in g), ())
+        excluded.extend([value, to_traditional(value), *aliases, _ZH_EN_LC.get(word, ""),
+                         *_ZH_JA_LC.get(word, []), *_EN_ALIASES.get(word, []), *_ZH_ALIASES.get(word, [])])
+        return ""
+
+    text = re.sub(r'(?<!\S)(?:-?["“]([^"”]+)["”]|-(\S+))', parse, text)
+    return " ".join(text.split()), _dedup_list(excluded), _dedup_list(exact)
+
+
+def _compact_en(parts: list[str]) -> str:
+    """优先保留完整短语，避免长串截在下一短语中间。"""
+    words = []
+    for part in parts:
+        merged = _dedup_list(words + part.split())
+        if len(merged) <= 3 or not words:
+            words = merged[:3]
+    return " ".join(words)
+
+
+def _domain(text, code, actresses, names, english):
+    if code or actresses or KANA_RE.search(text) or re.search(r"日韩|日本|韩国|韓國|\b(jav|japanese|korean)\b", text, re.I):
+        return "jav"
+    if names or re.search(r"福利姬|写真|主播|网红|角色扮演|\b(cos|cosplay\w*|coser|onlyfans)\b", text, re.I):
+        return "creator"
+    if english & (_CHARACTERS | _GAMES) or re.search(r"动漫|动画|二次元|里番|\b(anime|3d|mmd|hentai|genshin|raiden|ff7)\b", text, re.I):
+        return "anime3d"
+    if re.search(r"国产|國產|华语|華語|台湾|反差|\b(chinese|taiwanese)\b", text, re.I):
+        return "mrds"
+    if (text and text.isascii()) or re.search(r"欧美|歐美|金发|拉丁裔", text):
+        return "tube"
+    return ""
+
+
 _DICT_PATTERN = re.compile(
     "|".join(
         (r"(?<![a-z0-9_])" + re.escape(k) + r"(?![a-z0-9_])") if k.isascii() else re.escape(k)
@@ -1102,6 +1254,22 @@ def _split_gap(gap: str) -> list[str]:
 
 
 def _terms(text: str):
+    # 只合并确认是同一概念的英文短语，其余独立词分别计算覆盖。
+    tokens = iter(_split_terms(text))
+    current = next(tokens, None)
+    while current:
+        following = next(tokens, None)
+        if following:
+            phrase = current[0] + " " + following[0]
+            if phrase.lower() in _EN_ALIASES:
+                yield phrase, "unknown"
+                current = next(tokens, None)
+                continue
+        yield current
+        current = following
+
+
+def _split_terms(text: str):
     """按词典与标题结构智能拆词：
     - 精确女优名返回 'actress'；
     - 词典全覆盖复合词拆分返回 'actress'/'dict'；
@@ -1112,6 +1280,9 @@ def _terms(text: str):
         if not word:
             continue
         wl = word.lower()
+        if word in _KNOWN_CREATORS_ZH:
+            yield word, "unknown"
+            continue
         if wl in _ACTRESS_LC:
             yield word, "actress"
             continue
@@ -1179,17 +1350,15 @@ _EN_ALIAS_STOP = frozenset({
 })
 
 
-def _is_short_creator_zh(word: str, in_title_query: bool, zone: str) -> bool:
+def _is_short_creator_zh(word: str) -> bool:
     """仅对明确的中国创作者/厂牌或带典型昵称后缀的短词做创作者保护，
     避免把『大阴蒂』『肌肉女』『透明雨衣』等未收录的普通中文搜片词误判为人名而跳过翻译。"""
-    if zone == "jav" or in_title_query:
-        return False
+    if word in _KNOWN_CREATORS_ZH:
+        return True
     if not (CJK_RE.search(word) or KANA_RE.search(word)):
         return False
     if _TITLE_FUNC_RE.search(word):
         return False
-    if word in _KNOWN_CREATORS_ZH:
-        return True
     cjk_len = len(CJK_RE.findall(word))
     if 3 <= cjk_len <= 5 and any(word.endswith(sfx) for sfx in _CREATOR_HANDLE_SUFFIXES):
         return True
@@ -1202,6 +1371,8 @@ def _term_priority(meta: dict) -> int:
     tag = meta.get("tag") or ""
     if tag == "actress" or meta.get("is_name"):
         return 100
+    if meta.get("en_primary", "").lower() in _CHARACTERS:
+        return 95
     if tag == "dict":
         if orig in _GENERIC_SEARCH_TERMS or orig.lower() in _GENERIC_SEARCH_TERMS:
             return 25
@@ -1223,8 +1394,9 @@ def _clean_gtx_en(text: str) -> str:
 class AutoTranslator:
     """线程安全、带内存缓存的跨语言智能搜片翻译器。"""
 
-    def __init__(self, http_getter):
+    def __init__(self, http_getter, rewrite=None):
         self._get_http = http_getter
+        self._rewrite = rewrite
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
         self._lock = threading.Lock()
         self._ttl = 3600.0
@@ -1288,13 +1460,10 @@ class AutoTranslator:
                     out[key] = hit[1]
                 else:
                     missing.append(key)
-        if len(missing) == 1:
-            k = missing[0]
-            out[k] = self._gtx(k[0], k[1])
-        elif missing:
+        if missing:
             futs = {self._pool.submit(self._gtx, t, tl): (t, tl) for t, tl in missing}
             try:
-                for fut in concurrent.futures.as_completed(futs, timeout=10):
+                for fut in concurrent.futures.as_completed(futs, timeout=2.0):
                     key = futs[fut]
                     try:
                         out[key] = fut.result()
@@ -1335,9 +1504,9 @@ class AutoTranslator:
         return [mapped.get(t, t) if t else "" for t in cleaned]
 
     def expand_query(self, q: str, enabled: bool = True, need_ja: bool = False, zone: str = "all") -> dict:
-        orig = (q or "").strip()
-        text = unicodedata.normalize("NFKC", orig)
-        match = JAV_CODE_RE.search(text)
+        text, excluded, exact = _parse_query(unicodedata.normalize("NFKC", q or "").strip())
+        orig = text
+        match = JAV_CODE_RE.search(re.sub(r"@\S+", lambda m: " " * len(m[0]), text))
         code = match[0].upper() if match else ""
         extra = (text[:match.start()] + " " + text[match.end():]).strip() if match else text
         tokens = list(_terms(extra))
@@ -1362,7 +1531,7 @@ class AutoTranslator:
 
         unknown_names = [
             w for w, tag in tokens
-            if tag == "unknown" and _is_short_creator_zh(w, is_title_query, zone)
+            if tag == "unknown" and _is_short_creator_zh(w)
         ]
         names = _dedup_list(actresses + handles + unknown_names)
 
@@ -1383,22 +1552,41 @@ class AutoTranslator:
 
         translate = enabled and has_cjk and not code and zone not in ("mrds", "telegram")
         zh_tw = to_traditional(orig) if has_cjk else orig
+        # 未知短昵称保留原文，不凭长度推断为创作者。多词查询仍允许改写描述性残片。
+        protected = set(names)
+        for word, tag in tokens:
+            if (tag == "unknown" and CJK_RE.search(word) and len(word) <= 4
+                    and not word.endswith(("衣", "裙", "裤", "袜", "装", "服", "房", "室", "店", "馆", "师"))):
+                protected.add(word)
+        entities = {_ZH_EN_LC.get(w.lower(), w.lower()) for w, _ in tokens}
+        has_entity = bool(entities & (_CHARACTERS | _GAMES))
+        rewrite = None
+        if (translate and self._rewrite and not (protected or exact or has_entity)
+                and all(CJK_RE.search(w) or tag == "dict" for w, tag in tokens)
+                and len(text) <= 100 and 1 <= len(tokens) <= 8
+                and (len(tokens) > 1 or is_title_query or tokens[0][1] in ("unknown", "phrase"))):
+            deadline = time.monotonic() + 2.15
+            try:
+                rewrite = self._rewrite(text, [w for w, _ in tokens], self._pool)
+            except Exception:
+                pass
 
         # 并行预取按需日译（need_ja）与非创作者中文实词英译（不增加额外串行延迟）
         gtx_ja_map: dict[str, str] = {}
         gtx_en_map: dict[str, str] = {}
         full_ja = ""
-        if translate:
+        if translate and not isinstance(rewrite, dict):
             to_ja: list[str] = []
             to_en: list[str] = []
             for word, tag in tokens:
                 if tag in ("phrase", "unknown") and CJK_RE.search(word) and not word.startswith("@"):
-                    if word not in unknown_names:
+                    if word not in protected and not has_entity:
                         if need_ja and word not in to_ja and len(to_ja) < 3:
                             to_ja.append(word)
                         if word not in to_en and len(to_en) < 4:
                             to_en.append(word)
-            want_full_ja = bool(need_ja and (is_title_query or cjk_total >= 5) and len(orig) <= 80)
+            want_full_ja = bool(need_ja and not (protected or has_entity or exact)
+                                and (is_title_query or cjk_total >= 5) and len(orig) <= 80)
             if want_full_ja and orig not in to_ja:
                 to_ja.append(orig)
             pairs: list[tuple[str, str]] = [(w, "ja") for w in to_ja] + [(w, "en") for w in to_en]
@@ -1415,6 +1603,13 @@ class AutoTranslator:
                 if want_full_ja:
                     full_ja = gtx_ja_map.get(orig, "")
 
+        ai = rewrite if isinstance(rewrite, dict) else {}
+        if isinstance(rewrite, concurrent.futures.Future):
+            try:
+                ai = rewrite.result(timeout=max(0, deadline - time.monotonic())) or {}
+            except Exception:
+                rewrite.cancel()
+
         term_groups: list[list[str]] = []
         term_meta: list[dict] = []
         en_parts: list[str] = []
@@ -1428,6 +1623,8 @@ class AutoTranslator:
             wl = word.lower()
             tw_word = to_traditional(word) if CJK_RE.search(word) else word
             tw_list = [tw_word] if tw_word and tw_word != word else []
+            if enabled:
+                tw_list.extend(_ZH_ALIASES.get(wl, []))
             ja_list: list[str] = []
             en_list: list[str] = []
             en_primary = word
@@ -1461,16 +1658,14 @@ class AutoTranslator:
             else:
                 # 严格保护未知短创作者名（如“柚子猫”“玩偶姐姐”），绝对不通过 GTX 直译为英文！
                 en_primary = word
-                if translate and CJK_RE.search(word) and not word.startswith("@") and word not in unknown_names:
+                if enabled and wl in _EN_ALIASES:
+                    en_list = _EN_ALIASES[wl]
+                if translate and CJK_RE.search(word) and word not in protected:
                     gtx_en = gtx_en_map.get(word, "")
                     if gtx_en:
                         en_primary = gtx_en
                         en_list = [gtx_en]
-                        # 若 GTX 译出多词短语（如 "large clitoris"），补充核心名词到匹配表，提升海外站标题召回
-                        parts_en = [p for p in re.findall(r"[A-Za-z][A-Za-z0-9'-]*", gtx_en) if len(p) >= 5 and p.lower() not in _EN_ALIAS_STOP]
-                        if len(gtx_en.split()) >= 2:
-                            en_list = _dedup_list([gtx_en, *parts_en])
-                if translate and need_ja and CJK_RE.search(word) and not word.startswith("@") and word not in unknown_names:
+                if translate and need_ja and CJK_RE.search(word) and word not in protected:
                     gtx_ja = gtx_ja_map.get(word, "")
                     if gtx_ja and gtx_ja != word:
                         ja_list = [gtx_ja]
@@ -1479,6 +1674,13 @@ class AutoTranslator:
                         ja_primary = tw_word or word
                 elif has_cjk:
                     ja_primary = word
+            if ai and word in ai["core_terms"]:
+                # 严格按原词对齐；不把整句别名扩散给每个词。
+                i = ai["core_terms"].index(word)
+                en_list = _dedup_list([*en_list, ai["en_aliases"][i]])
+                ja_list = _dedup_list([*ja_list, ai["ja_aliases"][i]])
+                if tag != "dict":
+                    en_primary, ja_primary = ai["en_aliases"][i], ai["ja_aliases"][i]
 
             group = _dedup_list([word, *tw_list, *ja_list, *en_list])
             if group not in term_groups:
@@ -1494,7 +1696,9 @@ class AutoTranslator:
                     "ja": _dedup_list([t for t in ja_list if t.casefold() != word.casefold()]),
                     "en": _dedup_list([t for t in en_list if t.casefold() != word.casefold()]),
                     "is_name": is_strict_name,
+                    "is_entity": en_primary.lower() in _CHARACTERS,
                     "tag": tag,
+                    "weak": word.lower() in _GENERIC_SEARCH_TERMS or wl in _EN_ALIAS_STOP,
                     "ja_primary": ja_primary,
                     "en_primary": en_primary,
                 })
@@ -1521,10 +1725,19 @@ class AutoTranslator:
             ja_query = " ".join(core_ja_tokens[:2]).strip()
         else:
             ja_query = " ".join(_dedup_list(ja_parts)).strip() if (translate and ja_parts) else ""
-        if translate and len(en_parts) >= 4 and core_en_tokens:
-            en_query = " ".join(core_en_tokens[:3]).strip()
-        else:
-            en_query = " ".join(_dedup_list(en_parts)).strip() if translate else orig
+        en_query = _compact_en(en_parts) if enabled and (translate or orig.isascii()) else orig
+        if enabled and (translate or orig.isascii()) and core_en_tokens and core_en_tokens[0].lower() in _CHARACTERS:
+            en_query = _compact_en(core_en_tokens)
+        domain = _domain(text, code, actresses, names, entities)
+        if ai:
+            en_query = _compact_en([ai["en_query"]])
+            if need_ja:
+                ja_query = ai["ja_query"]
+            domain = domain or ai["domain_hint"]
+        if names and not actresses and translate:
+            en_query = names[0]
+        if exact:
+            en_query = orig
 
         # 无任何日文映射且未启用按需日译时，避免无意义地复制纯非日文原词
         if not need_ja and ja_query == orig and not any(m["ja"] for m in term_meta):
@@ -1542,6 +1755,9 @@ class AutoTranslator:
             "term_meta": term_meta,
             "names": names,
             "actresses": actresses,
+            "exclude_terms": excluded,
+            "exact_phrases": exact,
+            "domain_hint": domain,
             "is_title": is_title_query,
             "full_phrases": full_phrases,
         }
@@ -1551,6 +1767,7 @@ class AutoTranslator:
             "en": en_query or orig,
             "ja": ja_query,
             "full_ja": full_ja,
+            "ai_ja": ai.get("ja_query", "") if need_ja else "",
             "zh_tw": zh_tw,
             "used": used,
             "term_groups": term_groups,
@@ -1570,6 +1787,10 @@ class AutoTranslator:
         orig = trans["orig"]
         if intent["code"]:
             return [intent["code"]]
+        if intent.get("exact_phrases"):
+            return [orig]
+        if intent.get("names") and not intent["actresses"] and source_name not in ORIGINAL_SOURCES:
+            return _dedup_list([intent["names"][0], orig])
         if source_name == "web_search" and (intent["type"] == "creator_en" or orig.startswith("@")):
             return [f'"{orig}"']
 
@@ -1583,7 +1804,7 @@ class AutoTranslator:
         core_tw = trans.get("core_tw") or ([to_traditional(t) for t in core_zh] if core_zh else [])
         core_en = trans.get("core_en") or []
 
-        ja_pair = " ".join(core_ja[:2]).strip()
+        ja_pair = trans.get("ai_ja") or " ".join(core_ja[:2]).strip()
         ja_single = core_ja[0].strip() if core_ja else ""
         ja_second = core_ja[1].strip() if len(core_ja) >= 2 else ""
         zh_pair = " ".join(core_zh[:2]).strip()
@@ -1591,12 +1812,21 @@ class AutoTranslator:
         tw_pair = " ".join(core_tw[:2]).strip()
         tw_single = core_tw[0].strip() if core_tw else ""
         en_clean = en if (en and en.isascii()) else ""
-        en_pair = " ".join(core_en[:2]).strip() or en_clean
+        en_pair = en_clean or _compact_en(core_en[:2])
         en_single = core_en[0].strip() if core_en else ""
         en_second = core_en[1].strip() if len(core_en) >= 2 else ""
         short_orig = orig if len(orig) <= 10 else ""
         short_tw = zh_tw if len(zh_tw) <= 10 else ""
 
+        if source_name == "mrds" and len(core_zh) > 1 and has_cjk:
+            return _dedup_list([zh_single, orig])
+        if has_cjk and intent.get("domain_hint") == "mrds" and source_name in {
+                "eporner", "noodlemag", "erome", "coomer", "kemono"}:
+            return _dedup_list([zh_single, en, orig])
+        if source_name in {"erome", "redgifs", "iwara", "rule34video", "pornhub", "coomer", "kemono", "e621"}:
+            character = next((v for v in core_en if v.lower() in _CHARACTERS), "")
+            if character and not intent.get("names"):
+                return _dedup_list([character, en, ja_single])
         if source_name == "e621":
             return [" ".join(en.split()[:2]) if en.isascii() else en]
         if source_name == "rule34video":
@@ -1631,6 +1861,8 @@ class AutoTranslator:
                 return cands if cands else _dedup_list([ja, orig])
             if source_name == "netflav":
                 # Netflav 支持 2 词日文/中文与单核心词，但长整句容易 0 结果
+                if len(core_ja) > 2:
+                    return _dedup_list([core_ja[0] + " " + core_ja[2], ja_pair, tw_pair, ja_single])
                 if is_title or len(core_ja) >= 2:
                     return _dedup_list([ja_pair, tw_pair, ja_single, tw_single, zh_pair, zh_single, en_pair, short_tw, short_orig])
                 cands = [ja] if ja else []
