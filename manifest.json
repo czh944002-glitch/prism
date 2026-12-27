@@ -3,7 +3,7 @@
   "name": "Prism 搜片助手 2.0",
   "version": "2.0.0",
   "description": "把选中的文字或地址栏输入一键交给本地 Prism 2.0 全网聚合 + 纸飞机极搜台",
-  "permissions": ["contextMenus", "storage"],
+  "permissions": ["contextMenus", "storage", "activeTab"],
   "host_permissions": ["http://127.0.0.1:8765/*", "http://localhost:8765/*"],
   "icons": {
     "16": "static/prism-icon-16.png",

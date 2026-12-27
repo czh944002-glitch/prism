@@ -49,7 +49,7 @@ JAV_HOSTS = (
     "javgg.net", "netflav.com", "javhdporn.net",
 )
 # yt-dlp 没有专用解析器（或已失效），直接解析页面更快
-SCRAPE_FIRST_HOSTS = ("mrds66.com", "erome.com", "porntrex.com", "rule34video.com", "porn300.com", "javbangers.com")
+SCRAPE_FIRST_HOSTS = ("mrds66.com", "51baoliao01.com", "erome.com", "porntrex.com", "rule34video.com", "porn300.com", "javbangers.com")
 # 这些来源的 media 就是正片；其他来源的 media 只是几秒的悬停预览
 FULL_MEDIA_SOURCES = ("coomer", "kemono", "e621")
 TG_HOSTS = ("t.me", "telegram.me", "telegram.org", "telegram.dog")

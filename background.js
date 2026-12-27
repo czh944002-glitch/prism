@@ -28,6 +28,12 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ["selection"],
     });
     chrome.contextMenus.create({
+      id: "prism-mrds",
+      parentId: "prism-root",
+      title: "🏆 每日大赛",
+      contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
       id: "prism-tg",
       parentId: "prism-root",
       title: "✈ 纸飞机极搜",
@@ -51,6 +57,12 @@ chrome.runtime.onInstalled.addListener(() => {
       title: "🎨 3D / 动漫",
       contexts: ["selection"],
     });
+    chrome.contextMenus.create({
+      id: "prism-image",
+      parentId: "prism-root",
+      title: "🖼 图片专栏",
+      contexts: ["selection"],
+    });
   });
 });
 
@@ -58,10 +70,12 @@ chrome.contextMenus.onClicked.addListener((info) => {
   if (!info.selectionText) return;
   const map = {
     "prism-all": "all",
+    "prism-mrds": "mrds",
     "prism-tg": "telegram",
     "prism-creator": "creator",
     "prism-jav": "jav",
     "prism-anime3d": "anime3d",
+    "prism-image": "image",
   };
   if (info.menuItemId in map) {
     openSearch(info.selectionText, map[info.menuItemId]);

@@ -212,6 +212,45 @@
   }
   .st.off { color: var(--err); }
   .st.off .st-dot { background: var(--err); }
+  .sync-row {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    gap: 6px;
+  }
+  .sync-btn {
+    flex: 1;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 130ms ease;
+  }
+  .sync-btn:hover {
+    border-color: var(--border-hover);
+    background: var(--bg-hover);
+  }
+  .sync-btn.primary {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+  }
+  .sync-btn.primary:hover {
+    background: rgba(229, 138, 60, 0.22);
+  }
+  .sync-msg {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--accent-hover);
+    min-height: 16px;
+    display: none;
+  }
+  .sync-msg.show { display: block; }
 </style>
 </head>
 <body>
@@ -247,12 +286,20 @@
 
       <div class="cats" id="cats">
         <button type="button" class="c on" data-cat="all">全部分类</button>
+        <button type="button" class="c" data-cat="mrds">每日大赛</button>
         <button type="button" class="c" data-cat="telegram">纸飞机极搜</button>
         <button type="button" class="c" data-cat="creator">创作者·Cos</button>
         <button type="button" class="c" data-cat="jav">日韩·番号</button>
         <button type="button" class="c" data-cat="tube">主流视频站</button>
         <button type="button" class="c" data-cat="anime3d">3D·动漫</button>
+        <button type="button" class="c" data-cat="image">图片专栏</button>
       </div>
+
+      <div class="sync-row">
+        <button type="button" class="sync-btn primary" id="syncPageBtn" title="把当前已打开网页上的搜索结果/视频收录到 Prism 本地离线库">📥 同步本页到 Prism</button>
+        <button type="button" class="sync-btn" id="playPageBtn" title="把当前页视频直接送到 Prism 影院播放">▶ Prism 影院播放</button>
+      </div>
+      <div class="sync-msg" id="syncMsg"></div>
 
       <div class="base-row">
         <span class="base-label">服务</span>

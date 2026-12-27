@@ -34,6 +34,32 @@ export function openExternal(url) {
   }
 }
 
+export async function openInAppBrowser(url, title = "") {
+  const clean = String(url == null ? "" : url).trim();
+  if (!/^https?:\/\//i.test(clean)) return { ok: false };
+  try {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_browser === "function") {
+      return await window.pywebview.api.open_browser(clean, title || "");
+    }
+  } catch {}
+  try {
+    const r = await fetch("/api/browser/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: clean, title: title || "" }),
+    });
+    if (r.ok) return await r.json();
+  } catch {}
+  window.open(clean, "_blank", "noopener,noreferrer");
+  return { ok: true, mode: "external" };
+}
+
+export async function fetchImportEvents() {
+  const r = await fetch("/api/import/events", { cache: "no-store" });
+  if (!r.ok) return null;
+  return r.json();
+}
+
 export async function fetchSources() {
   const r = await fetch("/api/sources", { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);

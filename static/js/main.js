@@ -18,9 +18,11 @@ import {
   abortActiveSearch,
   addFav,
   fetchFavs,
+  fetchImportEvents,
   fetchSources,
   fetchTgStatus,
   openExternal,
+  openInAppBrowser,
   removeFav,
   startSearchRequest,
 } from "./api.js";
@@ -254,8 +256,9 @@ function updateOfflineBtn() {
 
 function updateTgToolbarVisibility() {
   const bar = $("tgToolbar");
-  if (!bar) return;
-  bar.classList.toggle("show", S.category === "telegram");
+  if (bar) bar.classList.toggle("show", S.category === "telegram");
+  const mrdsBar = $("mrdsToolbar");
+  if (mrdsBar) mrdsBar.classList.toggle("show", S.category === "mrds");
 }
 
 function showWelcomeView() {
@@ -332,7 +335,9 @@ function renderEmptyState(title, desc, showRetry = false, externalBtn = null) {
     </div>
   `;
   empty.querySelector("#emptyExtBtn")?.addEventListener("click", () => {
-    if (externalBtn?.url) openExternal(externalBtn.url);
+    if (!externalBtn?.url) return;
+    if (externalBtn.inApp) openInAppBrowser(externalBtn.url, externalBtn.title || "");
+    else openExternal(externalBtn.url);
   });
   empty.querySelector("#emptyRetryBtn")?.addEventListener("click", () => {
     const prevFresh = S.fresh;
@@ -450,7 +455,12 @@ function renderAllCurrentItems() {
       const firstErr = errs[0] ? String(errs[0]).replace(/^[a-z0-9_]+:\s*(?:RuntimeError|HTTPError|URLError|TimeoutError)?:\s*/i, "").trim() : "";
       const isMrdsOnly = S.category === "mrds" || (S.selectedSources.size === 1 && S.selectedSources.has("mrds"));
       const extBtn = isMrdsOnly && S.q
-        ? { label: "在浏览器打开每日大赛搜索", url: `https://www.mrds66.com/search/${encodeURIComponent(S.q)}/` }
+        ? {
+            label: "应用内窗口打开每日大赛（可一键同步）",
+            url: `https://www.mrds66.com/search/${encodeURIComponent(S.q)}/`,
+            title: `每日大赛 · ${S.q}`,
+            inApp: true,
+          }
         : null;
       renderEmptyState(
         errs.length > 0 && S.selectedSources.size <= 2 ? "源站请求受限或失败" : "未检索到匹配结果",
@@ -1263,6 +1273,53 @@ async function bootstrap() {
   $("tgPagesSelect")?.addEventListener("change", (e) => {
     S.tgPages = Number(e.target.value) || 1;
     if (S.view !== "welcome" && S.q) runSearch(true);
+  });
+
+  // 每日大赛 / 51爆料 / Jable 可见应用内浏览窗口快捷入口
+  $("mrdsOpenMrds")?.addEventListener("click", () => {
+    const kw = ($("q")?.value || "").trim();
+    const u = kw ? `https://www.mrds66.com/search/${encodeURIComponent(kw)}/` : "https://www.mrds66.com/";
+    openInAppBrowser(u, kw ? `每日大赛 · ${kw}` : "每日大赛");
+  });
+  $("mrdsOpen51")?.addEventListener("click", () => {
+    const kw = ($("q")?.value || "").trim();
+    const u = kw ? `https://www.51baoliao01.com/search/${encodeURIComponent(kw)}/` : "https://www.51baoliao01.com/";
+    openInAppBrowser(u, kw ? `51爆料网 · ${kw}` : "51爆料网");
+  });
+  $("mrdsOpenJable")?.addEventListener("click", () => {
+    const kw = ($("q")?.value || "").trim();
+    const u = kw ? `https://jable.tv/search/${encodeURIComponent(kw)}/` : "https://jable.tv/";
+    openInAppBrowser(u, kw ? `Jable · ${kw}` : "Jable");
+  });
+  $("mrdsOpenOffline")?.addEventListener("click", () => {
+    if (S.view !== "offline") toggleOfflineMode();
+    else runSearch(true);
+  });
+
+  // 接收应用内浏览窗口或 Chrome 扩展同步过来的条目与播放指令
+  let lastImportSeq = 0;
+  const handleImportEvent = (ev) => {
+    if (!ev || !ev.seq || ev.seq <= lastImportSeq) return;
+    lastImportSeq = ev.seq;
+    reloadFavs();
+    if (ev.play_item) {
+      const norm = normalizeItem(ev.play_item);
+      if (norm) {
+        S.items.set(norm.uid, norm);
+        openPlayer(norm);
+        return;
+      }
+    }
+    const label = ev.site_label || "网页";
+    showToast(`已从「${label}」同步 ${ev.count || 0} 条到本地离线索引`, "ok");
+    if (S.view === "offline") runSearch(true);
+  };
+  window.__prismOnImportEvent = handleImportEvent;
+  fetchImportEvents().then((ev) => {
+    if (ev && ev.seq) lastImportSeq = ev.seq;
+  }).catch(() => {});
+  window.addEventListener("focus", () => {
+    fetchImportEvents().then(handleImportEvent).catch(() => {});
   });
 
   $("tgDirectJump")?.addEventListener("click", (e) => {

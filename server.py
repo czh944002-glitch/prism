@@ -49,6 +49,7 @@ from adapters import (  # noqa: E402
     RateLimiter,
     TelegramJiSouAdapter,
     _clean,
+    stable_id,
 )
 from player_resolver import (  # noqa: E402
     VideoResolver,
@@ -725,6 +726,14 @@ _CODE_SOURCES = {"noodlemag", "pornhub", "xvideos", "xnxx", "xhamster", "eporner
                  "web_search", "web_video"}
 _IMAGE_CAPABLE_SOURCES = frozenset({"kemono", "coomer", "e621", "erome", "redgifs", "tg_jisou"})
 
+# 桌面端应用桥接（由 app.py 注册，普通浏览器模式为 None）
+APP_BRIDGE: dict = {
+    "open_browser": None,
+    "notify_main": None,
+}
+_IMPORT_LOCK = threading.Lock()
+_IMPORT_EVENT: dict = {"seq": 0, "count": 0, "site_label": "", "play_item": None, "ts": 0.0}
+
 # 缩略图安全白名单（记录各适配器真实返回的封面 URL）与内存 LRU 缓存
 _ALLOWED_THUMBS_LOCK = threading.Lock()
 _ALLOWED_THUMBS: OrderedDict[tuple[str, str], float] = OrderedDict()
@@ -1041,6 +1050,130 @@ def del_fav(uid: str) -> None:
         STATE.db.commit()
 
 
+def _resolve_import_source(url: str, hint_source: str = "") -> tuple[str, str, str]:
+    """根据页面 URL 映射回最匹配的本地适配器、分类及展示站点标签。"""
+    assert STATE
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host.endswith("mrds66.com"):
+        return "mrds", "mrds", "每日大赛"
+    if host.endswith("51baoliao01.com"):
+        return "web_search", "mrds", "51爆料网"
+    if hint_source and hint_source in STATE.adapters:
+        ad = STATE.adapters[hint_source]
+        return ad.name, ad.category, ad.label
+    for name, ad in STATE.adapters.items():
+        if ad.hosts and any(host == d or host.endswith("." + d) for d in ad.hosts):
+            return name, ad.category, ad.label
+    return "web_search", "web", (host.removeprefix("www.") or "网页收录")
+
+
+def import_page_items(payload: dict) -> dict:
+    """收录用户从 Chrome 扩展或桌面内置浏览窗口主动同步的页面条目到本地离线库/收藏夹。"""
+    assert STATE
+    raw_items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list) or not raw_items:
+        return {"ok": False, "error": "未检测到可收录条目", "count": 0, "items": []}
+    add_to_fav = bool(payload.get("add_fav"))
+    play_now = bool(payload.get("play_now"))
+    site_label = str(payload.get("site_label") or "").strip()[:40]
+    query_tag = str(payload.get("query") or "").strip()[:40]
+
+    parsed_items: list[Item] = []
+    seen_urls: set[str] = set()
+    for raw in raw_items[:80]:
+        if not isinstance(raw, dict):
+            continue
+        u = str(raw.get("url") or "").strip()
+        if not re.match(r"^https?://", u, re.I) or u in seen_urls:
+            continue
+        title = str(raw.get("title") or "").strip()[:240]
+        if not title:
+            continue
+        if BLOCKED_RE.search(title + " " + urllib.parse.unquote(u)):
+            continue
+        seen_urls.add(u)
+        src, cat, inferred_label = _resolve_import_source(u, str(raw.get("source") or ""))
+        if not site_label:
+            site_label = inferred_label
+        thumb = str(raw.get("thumb") or "").strip()
+        if thumb and not re.match(r"^https?://", thumb, re.I):
+            thumb = ""
+        raw_tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+        tags = [str(t).strip()[:32] for t in raw_tags if str(t).strip()][:8]
+        for extra_tag in (inferred_label, query_tag, "已同步"):
+            if extra_tag and extra_tag not in tags:
+                tags.append(extra_tag)
+        kind = str(raw.get("kind") or "video").strip().lower()
+        if kind not in ("video", "image", "photo", "web"):
+            kind = "video"
+        media_list = [
+            str(m).strip() for m in (raw.get("media") if isinstance(raw.get("media"), list) else [])
+            if isinstance(m, str) and re.match(r"^https?://", m.strip(), re.I)
+        ][:12]
+        if src == "mrds":
+            m_aid = re.search(r"/archives/(\d+)", u)
+            uid = f"mrds:{m_aid.group(1)}" if m_aid else f"mrds:{stable_id(u)}"
+            iid = m_aid.group(1) if m_aid else stable_id(u)
+        else:
+            iid = stable_id(u)
+            uid = f"imp:{src}:{iid}"
+        item = Item(
+            uid=uid,
+            source=src,
+            id=iid,
+            title=title,
+            url=u,
+            media=media_list,
+            thumb=thumb,
+            author=(str(raw.get("author") or "").strip()[:80] or inferred_label),
+            tags=tags,
+            kind=kind,
+            quality=str(raw.get("quality") or "").strip()[:24],
+            category=cat,
+            snippet=str(raw.get("snippet") or "").strip()[:320],
+        )
+        if item.thumb:
+            _register_thumb(item.source, item.thumb)
+        if item.kind in ("image", "photo"):
+            for m_url in item.media:
+                _register_thumb(item.source, m_url)
+        parsed_items.append(item)
+
+    if not parsed_items:
+        return {"ok": False, "error": "没有符合条件的有效条目", "count": 0, "items": []}
+
+    persist_items(parsed_items)
+    if add_to_fav:
+        for it in parsed_items[:20]:
+            add_fav(it.uid)
+
+    dicts = [it.to_dict() for it in parsed_items]
+    play_item = dicts[0] if (play_now and dicts) else None
+    with _IMPORT_LOCK:
+        _IMPORT_EVENT["seq"] += 1
+        _IMPORT_EVENT["count"] = len(dicts)
+        _IMPORT_EVENT["site_label"] = site_label or "网页收录"
+        _IMPORT_EVENT["play_item"] = play_item
+        _IMPORT_EVENT["ts"] = time.time()
+        ev_snap = dict(_IMPORT_EVENT)
+
+    notify = APP_BRIDGE.get("notify_main")
+    if callable(notify):
+        try:
+            notify(ev_snap)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "count": len(dicts),
+        "site_label": ev_snap["site_label"],
+        "seq": ev_snap["seq"],
+        "items": dicts,
+        "play_item": play_item,
+    }
+
+
 def _seen_item(uid: str, url: str) -> dict:
     """取回搜索时保存的条目；仅当 URL 一致才采用，避免 uid 与地址错配。"""
     assert STATE
@@ -1272,6 +1405,12 @@ class Handler(BaseHTTPRequestHandler):
                 return subtitle_engine.stream_subtitles_sse(self, RESOLVER, cfg_snap, lambda: STATE.http, qs)
             if path == "/api/favs":
                 return self._json({"items": favs_list()})
+            if path == "/api/browser/status":
+                return self._json({"in_app_available": callable(APP_BRIDGE.get("open_browser"))})
+            if path == "/api/import/events":
+                with _IMPORT_LOCK:
+                    snap = dict(_IMPORT_EVENT)
+                return self._json(snap)
             if path == "/api/config":
                 with STATE.cfg_lock:
                     safe = json.loads(json.dumps(STATE.cfg))
@@ -1375,6 +1514,23 @@ class Handler(BaseHTTPRequestHandler):
                 clipped = [str(t or "").strip()[:240] for t in texts[:30]]
                 translations = STATE.translator.translate_batch(clipped, tl=tl)
                 return self._json({"ok": True, "tl": tl, "translations": translations})
+            if path == "/api/import":
+                return self._json(import_page_items(body if isinstance(body, dict) else {}))
+            if path == "/api/browser/open":
+                u = str(body.get("url") or "").strip()
+                t = str(body.get("title") or "").strip()[:80]
+                if not re.match(r"^https?://", u, re.I):
+                    return self._json({"ok": False, "error": "仅支持 http/https 链接"}, 400)
+                opener_fn = APP_BRIDGE.get("open_browser")
+                if callable(opener_fn):
+                    opener_fn(u, t)
+                    return self._json({"ok": True, "mode": "in_app"})
+                if hasattr(os, "startfile"):
+                    os.startfile(u)
+                else:
+                    import webbrowser
+                    webbrowser.open(u)
+                return self._json({"ok": True, "mode": "external"})
             if path == "/api/open":
                 u = str(body.get("url") or "").strip()
                 if not re.match(r"^(?:https?://|tg://)", u, re.I):
