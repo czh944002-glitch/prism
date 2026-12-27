@@ -359,6 +359,9 @@ function hideEmptyState() {
   }
 }
 
+const RENDER_CHUNK = 48;
+let renderLimit = RENDER_CHUNK;
+
 function renderAllCurrentItems() {
   const videoGrid = $("videoGrid");
   const tgWrap = $("tgListWrap");
@@ -366,7 +369,7 @@ function renderAllCurrentItems() {
   const tgSecHead = $("tgSectionHead");
   if (!videoGrid || !tgWrap || !tgList) return;
 
-  // 复用已存在的视频卡片节点，避免 onDone 重排时销毁重建导致封面图中断重新下载和页面闪烁
+  // 复用已存在的视频卡片节点，避免重排时销毁重建导致封面图中断重新下载和页面闪烁
   const existingVideoCards = new Map();
   for (const el of videoGrid.querySelectorAll(".vcard[data-uid]")) {
     existingVideoCards.set(el.dataset.uid, el);
@@ -380,34 +383,55 @@ function renderAllCurrentItems() {
   const tgFrag = document.createDocumentFragment();
   const visibleVideoItems = [];
   let videoCount = 0;
+  let totalVisibleVideos = 0;
   let tgCount = 0;
 
   for (const uid of S.itemOrder) {
     const it = S.items.get(uid);
     if (!it || !matchesClientFilters(it)) continue;
     if (isTextOnlyTgItem(it)) {
-      const reused = existingTgRows.get(uid);
-      if (reused) {
-        existingTgRows.delete(uid);
-        tgFrag.appendChild(reused);
-      } else {
-        tgFrag.appendChild(createTgRowCard(it, cardHooks));
+      if (tgCount < renderLimit * 2) {
+        const reused = existingTgRows.get(uid);
+        if (reused) {
+          existingTgRows.delete(uid);
+          tgFrag.appendChild(reused);
+        } else {
+          tgFrag.appendChild(createTgRowCard(it, cardHooks));
+        }
       }
       tgCount++;
     } else {
-      const reused = existingVideoCards.get(uid);
-      if (reused) {
-        existingVideoCards.delete(uid);
-        videoFrag.appendChild(reused);
-      } else {
-        videoFrag.appendChild(createVideoCard(it, cardHooks));
+      totalVisibleVideos++;
+      if (videoCount < renderLimit) {
+        const reused = existingVideoCards.get(uid);
+        if (reused) {
+          existingVideoCards.delete(uid);
+          // 静默同步聚合后的多源角标（如 +1 源）而不断开封面图
+          const altsCount = (it.alternatives || []).length;
+          if (altsCount > 0) {
+            const meta = reused.querySelector(".vcard-meta");
+            if (meta) {
+              let badge = meta.querySelector(".vcard-alts-badge");
+              if (!badge) {
+                badge = document.createElement("span");
+                badge.className = "vcard-alts-badge";
+                badge.title = "点击查看同片多源直达";
+                meta.appendChild(badge);
+              }
+              badge.textContent = `+${altsCount} 源`;
+            }
+          }
+          videoFrag.appendChild(reused);
+        } else {
+          videoFrag.appendChild(createVideoCard(it, cardHooks));
+        }
+        visibleVideoItems.push(it);
+        videoCount++;
       }
-      visibleVideoItems.push(it);
-      videoCount++;
     }
   }
 
-  // 仅清理被过滤掉/不再展示的旧卡片上的预览视频
+  // 仅清理被过滤掉/超出渲染窗口的旧卡片上的预览视频
   for (const orphan of existingVideoCards.values()) {
     cleanupAllCardPreviews(orphan);
   }
@@ -428,7 +452,7 @@ function renderAllCurrentItems() {
   }
   tgList.appendChild(tgFrag);
 
-  if (videoCount === 0 && tgCount === 0 && !S.streaming && !S.loading) {
+  if (totalVisibleVideos === 0 && tgCount === 0 && !S.streaming && !S.loading) {
     const hiddenImages = S.category !== "image" ? countImageItems() : 0;
     if (hiddenImages > 0) {
       const empty = $("emptyState");
@@ -499,6 +523,7 @@ function appendStreamedItems(newItems) {
   const addedVideoItems = [];
   let addedVideo = 0;
   let addedTg = 0;
+  let currentVideoRendered = videoGrid.querySelectorAll(".vcard[data-uid]").length;
 
   for (const raw of newItems) {
     const it = normalizeItem(raw);
@@ -518,10 +543,11 @@ function appendStreamedItems(newItems) {
     if (isTextOnlyTgItem(it)) {
       tgFrag.appendChild(createTgRowCard(it, cardHooks));
       addedTg++;
-    } else {
+    } else if (currentVideoRendered < renderLimit) {
       videoFrag.appendChild(createVideoCard(it, cardHooks));
       addedVideoItems.push(it);
       addedVideo++;
+      currentVideoRendered++;
     }
   }
 
@@ -633,15 +659,28 @@ function renderFooter() {
     return;
   }
 
+  const totalVisible = countVisibleItems();
+  const renderedCards = ($("videoGrid")?.querySelectorAll(".vcard[data-uid]").length || 0) + ($("tgList")?.children.length || 0);
+  const hasMoreBuffered = renderedCards < totalVisible;
+
   const errCount = [...S.sourceStats.values()].filter((x) => x && x.error).length;
-  if (S.done) {
+  if (S.done && !hasMoreBuffered) {
     btn.hidden = true;
     btn.disabled = false;
     btn.className = "stream-load-more";
     btn.innerHTML = "";
     textEl.textContent =
-      `已展示全部 ${S.items.size} 条结果` +
+      `已展示全部 ${totalVisible} 条结果` +
       (errCount ? `（${errCount} 个源超时或异常，可在来源筛选查看）` : "");
+    return;
+  }
+
+  if (hasMoreBuffered) {
+    btn.hidden = false;
+    btn.disabled = false;
+    btn.className = "stream-load-more";
+    btn.innerHTML = `<span>向下滚动继续展开（已显示 ${renderedCards} / ${totalVisible} 条）</span>${icon("chevronDown", "icon icon-sm")}`;
+    textEl.textContent = "";
     return;
   }
 
@@ -664,15 +703,36 @@ function renderFooter() {
   textEl.textContent = "";
 }
 
+function revealNextChunkIfBuffered() {
+  const totalVisible = countVisibleItems();
+  const renderedCards = ($("videoGrid")?.querySelectorAll(".vcard[data-uid]").length || 0) + ($("tgList")?.children.length || 0);
+  if (renderedCards < totalVisible) {
+    renderLimit += RENDER_CHUNK;
+    renderAllCurrentItems();
+    renderFooter();
+    return true;
+  }
+  return false;
+}
+
 function maybeLoadMore(reason = "scroll") {
-  if (S.view !== "search" || S.loading || S.streaming || S.done) return false;
-  if (S.items.size === 0 || S.selectedSources.size === 0) return false;
-  if (pagination.loadMoreError) return false;
+  if (S.loading || S.streaming) return false;
+  if (S.items.size === 0) return false;
   if (document.body.classList.contains("no-scroll")) return false;
   if (!isSentinelNearViewport(LOAD_MORE_MARGIN_PX)) return false;
 
   const now = Date.now();
-  if (now - pagination.lastTriggerAt < 250) return false;
+  if (now - pagination.lastTriggerAt < 180) return false;
+
+  // 优先瞬间展开内存中已拉取但尚未渲染的卡片（48条一批），避免一次性塞入上千个 DOM 造成卡顿
+  if (revealNextChunkIfBuffered()) {
+    pagination.lastTriggerAt = now;
+    return true;
+  }
+
+  if (S.view !== "search" || S.done) return false;
+  if (S.selectedSources.size === 0) return false;
+  if (pagination.loadMoreError) return false;
 
   if (reason === "post-done") {
     if (pagination.pendingLoadWhileBusy) {
@@ -726,6 +786,7 @@ function runSearch(reset = true) {
     cleanupAllCardPreviews();
     S.page = 1;
     S.done = false;
+    renderLimit = RENDER_CHUNK;
     S.items = new Map();
     S.itemOrder = [];
     S.sourceStats = new Map();
@@ -851,14 +912,39 @@ function runSearch(reset = true) {
         const finalItems = Array.isArray(done.items) ? done.items : null;
         if (finalItems) {
           if (pageNum === 1) {
-            // Reconcile final relevance-sorted & deduplicated list cleanly
-            S.items = new Map();
-            S.itemOrder = [];
+            const finalMap = new Map();
+            const finalOrder = [];
             for (const raw of finalItems) {
               const it = normalizeItem(raw);
-              if (!it || S.items.has(it.uid)) continue;
-              S.items.set(it.uid, it);
-              S.itemOrder.push(it.uid);
+              if (!it || finalMap.has(it.uid)) continue;
+              finalMap.set(it.uid, it);
+              finalOrder.push(it.uid);
+            }
+            // 若首屏已经渲染出卡片（来自 65% 快源首屏批次），锁定已渲染卡片的顺序防止突然整屏跳变，
+            // 仅静默更新卡片元数据，并把后到的慢源新结果按相关度追加在下方。
+            const paintedUids = videoGrid
+              ? [...videoGrid.querySelectorAll(".vcard[data-uid]")].map((el) => el.dataset.uid).filter(Boolean)
+              : [];
+            if (paintedUids.length > 0) {
+              const mergedOrder = [];
+              const seenUid = new Set();
+              for (const uid of paintedUids) {
+                if (finalMap.has(uid) && !seenUid.has(uid)) {
+                  seenUid.add(uid);
+                  mergedOrder.push(uid);
+                }
+              }
+              for (const uid of finalOrder) {
+                if (!seenUid.has(uid)) {
+                  seenUid.add(uid);
+                  mergedOrder.push(uid);
+                }
+              }
+              S.items = finalMap;
+              S.itemOrder = mergedOrder;
+            } else {
+              S.items = finalMap;
+              S.itemOrder = finalOrder;
             }
             renderAllCurrentItems();
           } else {
@@ -1341,18 +1427,28 @@ async function bootstrap() {
       if (!key || !(key in S.quickFilters)) return;
       S.quickFilters[key] = !S.quickFilters[key];
       btn.classList.toggle("on", S.quickFilters[key]);
-      if (S.view !== "welcome") renderAllCurrentItems();
+      renderLimit = RENDER_CHUNK;
+      if (S.view !== "welcome") {
+        renderAllCurrentItems();
+        renderFooter();
+      }
     });
   });
 
   $("localFilterInput")?.addEventListener("input", (e) => {
     S.localFilter = e.target.value.trim();
-    if (S.view !== "welcome") renderAllCurrentItems();
+    renderLimit = RENDER_CHUNK;
+    if (S.view !== "welcome") {
+      renderAllCurrentItems();
+      renderFooter();
+    }
   });
 
   // Interactive Load More Button & Triple-Trigger Infinite Scroll
   $("loadMoreBtn")?.addEventListener("click", () => {
-    if (S.view !== "search" || S.loading || S.streaming || S.done) return;
+    if (S.loading || S.streaming) return;
+    if (revealNextChunkIfBuffered()) return;
+    if (S.view !== "search" || S.done) return;
     pagination.pendingLoadWhileBusy = false;
     pagination.loadMoreError = false;
     pagination.loadMoreErrorMsg = "";

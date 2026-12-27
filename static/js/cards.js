@@ -298,6 +298,10 @@ export function createVideoCard(it, hooks) {
   // Hover video preview with strict resource cleanup on mouseleave
   const video = card.querySelector("video.vcard-preview");
   if (video && previewUrl) {
+    if (useVideoFrameCover) {
+      video.addEventListener("loadeddata", () => video.classList.add("ready"), { once: true });
+      video.addEventListener("error", () => video.classList.remove("ready"), { once: true });
+    }
     const track = card.querySelector(".vcard-prog-track");
     const fill = card.querySelector(".vcard-prog-fill");
     let hoverTimer = null;

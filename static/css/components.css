@@ -60,7 +60,7 @@
   background: #0B0A09;
 }
 .vcard-preview.playing,
-.vcard-preview.vcard-frame {
+.vcard-preview.vcard-frame.ready {
   opacity: 1;
 }
 

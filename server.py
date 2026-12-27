@@ -951,6 +951,9 @@ def search_events(qs: dict, stream: bool = True):
     last_emit = 0.0
     emitted_any = False
     pending_batch = None
+    # 多源并发时等约 65% 的快源（或最多 1.45s）凑齐首屏排序后再首次吐出条目，
+    # 避免第 1 个慢分源抢先占屏、随后 onDone 突然整屏大换血；期间只推轻量进度。
+    quorum = min(len(names), max(8, int(len(names) * 0.65))) if len(names) >= 6 else 1
     try:
         deadline = time.monotonic() + (18 if zone == "telegram" else 11)
         while futures:
@@ -987,16 +990,42 @@ def search_events(qs: dict, stream: bool = True):
             if stream and pending_batch:
                 now_m = time.monotonic()
                 has_items = any(per_source.values())
-                should_emit = (not emitted_any and has_items) or (now_m - last_emit >= 0.28) or (not futures)
-                if should_emit:
+                quorum_ready = len(stats) >= quorum or (now_m - started >= 1.45) or (not futures)
+                if not emitted_any and has_items and quorum_ready:
                     result = snapshot()
                     b_name, b_label, b_stat = pending_batch
                     pending_batch = None
                     last_emit = now_m
                     if result["items"]:
                         emitted_any = True
-                    yield "batch", {**result, "source": b_name, "source_name": b_label, "stat": b_stat,
-                                    "completed": len(stats), "total_sources": len(names)}
+                    # 首屏批次只推送前 72 条已按相关度排好序的条目，大幅降低 SSE JSON 与 DOM 压力
+                    yield "batch", {
+                        "items": result["items"][:72],
+                        "total": result["total"],
+                        "dedup_count": result["dedup_count"],
+                        "source": b_name,
+                        "source_name": b_label,
+                        "stat": b_stat,
+                        "completed": len(stats),
+                        "total_sources": len(names),
+                    }
+                elif (now_m - last_emit >= 0.35) or (not futures):
+                    b_name, b_label, b_stat = pending_batch
+                    pending_batch = None
+                    last_emit = now_m
+                    if not futures:
+                        result = snapshot()
+                    # 后续只推送轻量进度（不反复重传上千条全量 JSON），最终由 done 一次性收口
+                    yield "batch", {
+                        "items": [],
+                        "total": sum(counts.values()),
+                        "dedup_count": result.get("dedup_count", 0),
+                        "source": b_name,
+                        "source_name": b_label,
+                        "stat": b_stat,
+                        "completed": len(stats),
+                        "total_sources": len(names),
+                    }
             elif not stream and not futures:
                 result = snapshot()
     finally:
