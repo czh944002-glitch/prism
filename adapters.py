@@ -519,6 +519,9 @@ class Adapter:
     def decode_thumb(self, raw: bytes) -> bytes:
         return raw
 
+    def thumb_fallbacks(self, url: str) -> list[str]:
+        return []
+
     def _multi_search(
         self,
         q: str,
@@ -1279,6 +1282,20 @@ class MissAVAdapter(Adapter):
     def referer(self) -> str:
         return "https://missav.live/"
 
+    def thumb_fallbacks(self, url: str) -> list[str]:
+        """MissAV 老片在 d.surrit.com 常返回 404，自动切换到 fourhoi.com 镜像封面（cover-t / cover-n）。"""
+        out: list[str] = []
+        if "surrit.com/" in url:
+            alt = re.sub(r"https?://[^/]*surrit\.com/", "https://fourhoi.com/", url, count=1, flags=re.I)
+            out.append(alt)
+            if "/cover-t.jpg" in alt:
+                out.append(alt.replace("/cover-t.jpg", "/cover-n.jpg"))
+        elif "fourhoi.com/" in url:
+            if "/cover-t.jpg" in url:
+                out.append(url.replace("/cover-t.jpg", "/cover-n.jpg"))
+            out.append(re.sub(r"https?://[^/]*fourhoi\.com/", "https://d.surrit.com/", url, count=1, flags=re.I))
+        return out
+
     def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True) -> list[Item]:
         q = (q or "").strip() or "中文"
         if throttle:
@@ -1655,13 +1672,24 @@ class NetflavAdapter(Adapter):
         "netflav.com", "dmm.co.jp", "r18.com", "javcdn.com",
         "jbkcdn.com", "7mmtv.tv", "7mmtv.sx", "1024cdn.sx",
         "2024cdn.sx", "2026cdn.sx", "98avcdn.xyz", "javbooks.com",
-        "yescumplease.com",
+        "yescumplease.com", "fourhoi.com", "surrit.com",
     )
     quality = 0.96
     interval = 0.6
+    _DEAD_THUMB_HOSTS = ("jbkcdn.", "yescumplease.com", "7mmtv.tv", "7mmtv.sx")
 
     def referer(self) -> str:
         return "https://netflav.com/"
+
+    def thumb_fallbacks(self, url: str) -> list[str]:
+        out: list[str] = []
+        if "fourhoi.com/" in url:
+            if "/cover-t.jpg" in url:
+                out.append(url.replace("/cover-t.jpg", "/cover-n.jpg"))
+            out.append(re.sub(r"https?://[^/]*fourhoi\.com/", "https://d.surrit.com/", url, count=1, flags=re.I))
+        elif "surrit.com/" in url:
+            out.append(re.sub(r"https?://[^/]*surrit\.com/", "https://fourhoi.com/", url, count=1, flags=re.I))
+        return out
 
     def _search_once(self, q: str, page: int, throttle: bool = True) -> list[Item]:
         q = (q or "").strip() or "cosplay"
@@ -1696,7 +1724,14 @@ class NetflavAdapter(Adapter):
             code = str(doc.get("code") or "").strip()
             title = _clean(doc.get("title") or code)
             preview_cands = [doc.get("preview") or "", *(doc.get("previewImages") or [])]
-            thumb = next((u for u in preview_cands if u and "jbkcdn." not in u.lower()), "")
+            thumb = next(
+                (u for u in preview_cands if u and not any(bad in u.lower() for bad in self._DEAD_THUMB_HOSTS)),
+                "",
+            )
+            if not thumb and code:
+                slug = re.sub(r"[^a-z0-9_-]+", "", code.strip().lower()).replace("_", "-")
+                if slug:
+                    thumb = f"https://fourhoi.com/{slug}/cover-t.jpg"
             tags = [code] if code else []
             if doc.get("subtitled"):
                 tags.append("中文字幕")
@@ -2085,6 +2120,11 @@ class KemonoBaseAdapter(Adapter):
     def referer(self) -> str:
         return f"https://{self.site_host}/"
 
+    def thumb_fallbacks(self, url: str) -> list[str]:
+        if "/banners/" in url:
+            return [url.replace("/banners/", "/icons/", 1)]
+        return []
+
     def _fetch_posts(self, q: str, page: int) -> list:
         ckey = (q.casefold(), page)
         now = time.monotonic()
@@ -2155,6 +2195,9 @@ class KemonoBaseAdapter(Adapter):
                         media.append(f"https://{self.site_host}/data{path}")
             if not has_video and img_urls:
                 media = img_urls
+            if not thumb and svc and user:
+                # 纯视频贴无配图附件时，自动使用创作者 16:9 横幅（404 时由服务端无缝退回头像），避免空白占位图
+                thumb = f"https://{self.img_host}/banners/{svc}/{user}"
 
             title = _clean(p.get("title") or "") or _clean(_strip_tags(p.get("substring") or "")) or f"{svc}/{user} #{pid}"
             snippet = _clean(_strip_tags(p.get("substring") or p.get("content") or ""))[:500]

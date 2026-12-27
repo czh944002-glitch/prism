@@ -1702,22 +1702,72 @@ class Handler(BaseHTTPRequestHandler):
             cached = _thumb_cache_get(url)
             if cached:
                 return self._send(cached[0], cached[2], cached[1], "public, max-age=86400")
-        headers = {**ad.asset_headers(), "Accept-Encoding": "identity",
-                   "Accept": "*/*" if stream else "image/avif,image/webp,image/*,*/*;q=0.8"}
-        if stream and self.headers.get("Range"):
+            headers = {**ad.asset_headers(), "Accept-Encoding": "identity",
+                       "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"}
+            cands = [url]
+            for fb in ad.thumb_fallbacks(url):
+                if fb and fb not in cands and _host_ok(fb, ad, allow_issued_thumb=False):
+                    cands.append(fb)
+            last_status = 502
+            last_err = "thumbnail fetch failed"
+            limit = 10 * 1024 * 1024
+            for cand_url in cands:
+                cand_host = (urllib.parse.urlparse(cand_url).hostname or "").lower()
+                def _cand_redir_ok(u: str, _ch: str = cand_host) -> bool:
+                    if _host_ok(u, ad, allow_issued_thumb=True):
+                        return True
+                    p = urllib.parse.urlparse(u)
+                    h = (p.hostname or "").lower()
+                    return p.scheme in ("http", "https") and _is_public_hostname(h) and (h == _ch or h.endswith("." + _ch))
+                try:
+                    with STATE.http.asset(cand_url, headers, 10, _cand_redir_ok) as (status, upstream, chunks):
+                        if not 200 <= status < 300:
+                            last_status = status
+                            last_err = f"HTTP {status}"
+                            continue
+                        if int(upstream.get("Content-Length") or 0) > limit:
+                            last_status = 413
+                            last_err = "thumbnail too large"
+                            continue
+                        mime = upstream.get("Content-Type", "").split(";")[0].strip().lower()
+                        if not mime.startswith("image/") or mime == "image/svg+xml":
+                            mime = "application/octet-stream"
+                        body = bytearray()
+                        too_big = False
+                        for chunk in chunks:
+                            if len(body) + len(chunk) > limit:
+                                too_big = True
+                                break
+                            body.extend(chunk)
+                        if too_big or not body:
+                            continue
+                        raw_bytes = ad.decode_thumb(bytes(body))
+                        if not mime.startswith("image/") or raw_bytes[:3] == b"\xff\xd8\xff":
+                            sniffed = _sniff_image_mime(raw_bytes)
+                            if not sniffed:
+                                last_status = 502
+                                last_err = "expected image thumbnail"
+                                continue
+                            mime = sniffed
+                        _thumb_cache_put(url, 200, mime, raw_bytes)
+                        return self._send(200, raw_bytes, mime, "public, max-age=86400")
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self.close_connection = True
+                    return
+                except Exception as exc:
+                    last_status = 403 if isinstance(exc, PermissionError) else 502
+                    last_err = str(exc)
+                    continue
+            return self._json({"error": last_err}, last_status)
+
+        headers = {**ad.asset_headers(), "Accept-Encoding": "identity", "Accept": "*/*"}
+        if self.headers.get("Range"):
             headers["Range"] = self.headers["Range"]
         started = False
-        orig_host = (urllib.parse.urlparse(url).hostname or "").lower()
         def _redir_ok(u: str) -> bool:
-            if _host_ok(u, ad, allow_issued_thumb=not stream):
-                return True
-            if not stream:
-                p = urllib.parse.urlparse(u)
-                h = (p.hostname or "").lower()
-                return p.scheme in ("http", "https") and _is_public_hostname(h) and (h == orig_host or h.endswith("." + orig_host))
-            return False
+            return _host_ok(u, ad, allow_issued_thumb=False)
         try:
-            with STATE.http.asset(url, headers, 45 if stream else 12, _redir_ok) as (status, upstream, chunks):
+            with STATE.http.asset(url, headers, 45, _redir_ok) as (status, upstream, chunks):
                 if not 200 <= status < 300:
                     self.send_response(status)
                     if upstream.get("Content-Range"):
@@ -1729,24 +1779,6 @@ class Handler(BaseHTTPRequestHandler):
                 mime = upstream.get("Content-Type", "").split(";")[0].strip().lower()
                 if not mime.startswith(("video/", "audio/", "image/")) or mime == "image/svg+xml":
                     mime = "application/octet-stream"
-                if not stream:
-                    limit = 10 * 1024 * 1024
-                    if int(upstream.get("Content-Length") or 0) > limit:
-                        return self._json({"error": "thumbnail too large"}, 413)
-                    body = bytearray()
-                    for chunk in chunks:
-                        if len(body) + len(chunk) > limit:
-                            return self._json({"error": "thumbnail too large"}, 413)
-                        body.extend(chunk)
-                    raw_bytes = ad.decode_thumb(bytes(body))
-                    if not mime.startswith("image/") or raw_bytes[:3] == b"\xff\xd8\xff":
-                        sniffed = _sniff_image_mime(raw_bytes)
-                        if not sniffed:
-                            return self._json({"error": "expected image thumbnail"}, 502)
-                        mime = sniffed
-                    _thumb_cache_put(url, status, mime, raw_bytes)
-                    return self._send(status, raw_bytes, mime, "public, max-age=86400")
-
                 self.send_response(status)
                 self.send_header("Content-Type", mime)
                 for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
