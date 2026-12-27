@@ -197,6 +197,7 @@ export function createVideoCard(it, hooks) {
   const dur = isImg ? "" : fmtDur(it.duration);
   const imgSrc = it.thumb_resolved || COVER_FALLBACK_URI;
   const previewUrl = isImg ? "" : (it.preview_resolved || "");
+  const useVideoFrameCover = !isImg && !it.thumb_resolved && Boolean(previewUrl);
   const canTr = needsTitleTranslation(it.title);
   const cachedFromUid = S.translatedTitles.get(it.uid) || "";
   const cachedFromTitle = !cachedFromUid && it.title ? S.titleTrCache.get(String(it.title).trim()) || "" : "";
@@ -228,7 +229,13 @@ export function createVideoCard(it, hooks) {
   card.innerHTML = `
     <div class="vcard-cover">
       <img class="vcard-img" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(imgSrc)}" alt="">
-      ${previewUrl ? `<video class="vcard-preview" muted loop playsinline preload="none"></video>` : ""}
+      ${
+        useVideoFrameCover
+          ? `<video class="vcard-preview vcard-frame" muted loop playsinline preload="metadata" src="${esc(previewUrl)}#t=0.5"></video>`
+          : previewUrl
+          ? `<video class="vcard-preview" muted loop playsinline preload="none"></video>`
+          : ""
+      }
       <span class="vcard-badge-bl">${buildBottomLeftBadge(it)}</span>
       ${
         isImg
@@ -309,6 +316,14 @@ export function createVideoCard(it, hooks) {
         clearTimeout(hoverTimer);
         hoverTimer = null;
       }
+      if (useVideoFrameCover) {
+        try {
+          video.pause();
+        } catch {}
+        if (track) track.classList.remove("active");
+        if (fill) fill.style.width = "0%";
+        return;
+      }
       cleanupVideoPreview(video, track, fill);
     };
 
@@ -316,7 +331,9 @@ export function createVideoCard(it, hooks) {
       active = true;
       hoverTimer = setTimeout(() => {
         if (!active) return;
-        video.src = previewUrl;
+        if (!useVideoFrameCover || !video.src) {
+          video.src = previewUrl;
+        }
         if (track) track.classList.add("active");
         const p = video.play();
         if (p && typeof p.then === "function") {

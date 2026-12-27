@@ -327,8 +327,8 @@
   min-height: var(--header-row2);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 22px 7px;
+  gap: 6px;
+  padding: 5px 16px 7px;
   border-top: 1px solid rgba(255, 240, 224, 0.04);
   flex-wrap: nowrap;
   overflow-x: auto;
@@ -341,23 +341,23 @@
 .cat-pills {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
 .cat-pill {
   height: 28px;
-  padding: 0 11px;
+  padding: 0 9px;
   border-radius: var(--r-pill);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   transition: all var(--t-fast);
 }
 .cat-pill:hover {

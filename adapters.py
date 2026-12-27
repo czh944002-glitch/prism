@@ -266,14 +266,18 @@ def _merge_search_and_tag(search_fn, tag_fn, match_mode: str, tag_label: str) ->
         f_s = ex.submit(search_fn)
         f_t = ex.submit(tag_fn)
         s_items, t_items = [], []
+        s_err: Exception | None = None
+        t_err: Exception | None = None
         try:
             s_items = f_s.result(timeout=10) or []
-        except Exception:
-            pass
+        except Exception as exc:
+            s_err = exc
         try:
             t_items = _stamp_tag(f_t.result(timeout=10) or [], tag_label)
-        except Exception:
-            pass
+        except Exception as exc:
+            t_err = exc
+    if not s_items and not t_items and (s_err or t_err):
+        raise (s_err or t_err)
     by_uid: dict[str, Item] = {}
     order: list[str] = []
     # 先保留搜索结果顺序，再用原生标签页补齐标签标记与纯标签命中项
@@ -1925,6 +1929,8 @@ class MrdsAdapter(Adapter):
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return []
+            if exc.code == 403:
+                raise RuntimeError("该关键词触发每日大赛反爬验证（未命中边缘缓存），请点击下方按钮在浏览器打开原站搜索") from None
             raise
         return self._parse_html(txt)
 
@@ -1936,7 +1942,11 @@ class MrdsAdapter(Adapter):
         url = f"{self.BASE}/tag/{t_enc}/" if page <= 1 else f"{self.BASE}/tag/{t_enc}/{page}/"
         try:
             txt = self.http.get_text(url, timeout=10)
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            if exc.code == 403:
+                raise RuntimeError("该标签触发每日大赛反爬验证（未命中边缘缓存），请点击下方按钮在浏览器打开原站搜索") from None
             return []
         return self._parse_html(txt)
 
@@ -2065,19 +2075,48 @@ class KemonoBaseAdapter(Adapter):
     img_host = "img.coomer.st"
     category = "creator"
     quality = 1.0
-    interval = 0.7
+    interval = 1.1
+
+    def __init__(self, cfg, http, limiter):
+        super().__init__(cfg, http, limiter)
+        self._resp_cache: dict[tuple[str, int], tuple[float, list]] = {}
+        self._resp_lock = threading.Lock()
 
     def referer(self) -> str:
         return f"https://{self.site_host}/"
 
-    def search(self, q, page, sort, extra=None):
-        q = (q or "").strip()
-        self.limiter.throttle(self.name, self.interval)
+    def _fetch_posts(self, q: str, page: int) -> list:
+        ckey = (q.casefold(), page)
+        now = time.monotonic()
+        with self._resp_lock:
+            hit = self._resp_cache.get(ckey)
+            if hit and now - hit[0] < 90.0:
+                return hit[1]
         params: dict = {"o": max(0, (page - 1) * 50)}
         if q:
             params["q"] = q
-        data = self.http.get_json(f"https://{self.site_host}/api/v1/posts", params=params)
+        data = None
+        for attempt in range(2):
+            self.limiter.throttle(self.name, self.interval)
+            try:
+                data = self.http.get_json(f"https://{self.site_host}/api/v1/posts", params=params)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 and attempt == 0:
+                    time.sleep(1.3)
+                    continue
+                raise
         posts = data.get("posts") if isinstance(data, dict) else data
+        out_posts = posts if isinstance(posts, list) else []
+        with self._resp_lock:
+            if len(self._resp_cache) >= 24:
+                self._resp_cache.pop(next(iter(self._resp_cache)))
+            self._resp_cache[ckey] = (time.monotonic(), out_posts)
+        return out_posts
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip()
+        posts = self._fetch_posts(q, page)
         terms = [t.lstrip("@").casefold() for t in q.split()]
         out, seen = [], set()
         for p in posts if isinstance(posts, list) else []:
@@ -2187,24 +2226,29 @@ class RedGifsAdapter(Adapter):
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip()
         order = {"new": "latest", "strict": "best"}.get(sort, "hot")
-        user_token = (self.cfg.get("user_token") or "").strip()
-        if user_token and q:
+        hdrs = self._headers()
+        if q:
             self.limiter.throttle(self.name, self.interval)
+            # /v2/gifs/search 支持临时 token 直接全文+标签检索（无需用户 token）
             try:
                 d = self.http.get_json(
-                    self.API + "/v2/search",
-                    params={"search_text": q, "count": 60, "page": page},
-                    headers={"Authorization": "Bearer " + user_token},
+                    self.API + "/v2/gifs/search",
+                    params={"search_text": q, "count": 48, "page": page, "order": order},
+                    headers=hdrs,
                 )
-                return [it for it in (self._item(g) for g in (d.get("gifs") or [])) if it]
+                found = [it for it in (self._item(g) for g in (d.get("gifs") or [])) if it]
+                if found:
+                    return found
             except urllib.error.HTTPError:
                 pass
         self.limiter.throttle(self.name, self.interval)
+        # 回退到 niches：多词时取核心词避免 niches tags 精确匹配落空
+        niche_tag = q.split()[-1] if (q and " " in q) else q
         params = {"count": 6, "page": 1}
-        if q:
-            params["tags"] = q
+        if niche_tag:
+            params["tags"] = niche_tag
         try:
-            d = self.http.get_json(self.API + "/v2/niches", params=params, headers=self._headers())
+            d = self.http.get_json(self.API + "/v2/niches", params=params, headers=hdrs)
         except urllib.error.HTTPError:
             return []
         niches = [n for n in (d.get("niches") or []) if n.get("id")][:2]
@@ -2398,11 +2442,9 @@ class E621Adapter(Adapter):
     quality = 0.78
     interval = 1.0
 
-    def search(self, q, page, sort, extra=None):
+    def _fetch_e621(self, tag_str: str, page: int) -> list:
         rating = (self.cfg.get("rating") or "").strip()
-        parts = []
-        if (q or "").strip():
-            parts.append(q.strip())
+        parts = [tag_str] if tag_str else []
         if rating:
             parts.append("rating:" + rating)
         if not parts:
@@ -2415,6 +2457,26 @@ class E621Adapter(Adapter):
             impersonate=False,
         )
         posts = data.get("posts") if isinstance(data, dict) else data
+        return posts if isinstance(posts, list) else []
+
+    def search(self, q, page, sort, extra=None):
+        raw_q = (q or "").strip()
+        # e621 使用下划线标签（如 black_stockings）；多词英文优先拼成下划线标签，落空再退回核心词
+        cands: list[str] = []
+        if raw_q:
+            words = [w for w in re.split(r"\s+", raw_q) if w]
+            if len(words) >= 2 and all(":" not in w for w in words):
+                cands.append("_".join(words).lower())
+                cands.append(words[-1].lower())
+            else:
+                cands.append(raw_q)
+        else:
+            cands.append("")
+        posts: list = []
+        for cand in cands:
+            posts = self._fetch_e621(cand, page)
+            if posts:
+                break
         out = []
         for p in posts if isinstance(posts, list) else []:
             if not isinstance(p, dict):

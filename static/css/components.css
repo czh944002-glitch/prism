@@ -59,7 +59,8 @@
   transition: opacity 180ms ease;
   background: #0B0A09;
 }
-.vcard-preview.playing {
+.vcard-preview.playing,
+.vcard-preview.vcard-frame {
   opacity: 1;
 }
 

@@ -315,7 +315,7 @@ function countVisibleItems() {
   return n;
 }
 
-function renderEmptyState(title, desc, showRetry = false) {
+function renderEmptyState(title, desc, showRetry = false, externalBtn = null) {
   const empty = $("emptyState");
   if (!empty) return;
   empty.style.display = "";
@@ -325,11 +325,15 @@ function renderEmptyState(title, desc, showRetry = false) {
       <h3>${esc(title)}</h3>
       <p>${esc(desc)}</p>
       <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-        ${showRetry ? `<button type="button" class="btn-primary" id="emptyRetryBtn">${icon("refresh", "icon icon-sm")}<span>强制刷新重搜</span></button>` : ""}
+        ${externalBtn ? `<button type="button" class="btn-primary" id="emptyExtBtn">${icon("externalLink", "icon icon-sm")}<span>${esc(externalBtn.label)}</span></button>` : ""}
+        ${showRetry ? `<button type="button" class="${externalBtn ? "btn-secondary" : "btn-primary"}" id="emptyRetryBtn">${icon("refresh", "icon icon-sm")}<span>强制刷新重搜</span></button>` : ""}
         <button type="button" class="btn-secondary" id="emptyResetFiltersBtn">清除筛选条件</button>
       </div>
     </div>
   `;
+  empty.querySelector("#emptyExtBtn")?.addEventListener("click", () => {
+    if (externalBtn?.url) openExternal(externalBtn.url);
+  });
   empty.querySelector("#emptyRetryBtn")?.addEventListener("click", () => {
     const prevFresh = S.fresh;
     S.fresh = true;
@@ -442,12 +446,21 @@ function renderAllCurrentItems() {
     } else if (S.items.size > 0) {
       renderEmptyState("当前筛选条件下无匹配结果", "已返回条目均被快捷条件或二次过滤隐藏，可清空筛选条件查看全部结果。", false);
     } else {
+      const errs = Array.isArray(S.stream.errors) ? S.stream.errors.filter(Boolean) : [];
+      const firstErr = errs[0] ? String(errs[0]).replace(/^[a-z0-9_]+:\s*(?:RuntimeError|HTTPError|URLError|TimeoutError)?:\s*/i, "").trim() : "";
+      const isMrdsOnly = S.category === "mrds" || (S.selectedSources.size === 1 && S.selectedSources.has("mrds"));
+      const extBtn = isMrdsOnly && S.q
+        ? { label: "在浏览器打开每日大赛搜索", url: `https://www.mrds66.com/search/${encodeURIComponent(S.q)}/` }
+        : null;
       renderEmptyState(
-        "未检索到匹配结果",
+        errs.length > 0 && S.selectedSources.size <= 2 ? "源站请求受限或失败" : "未检索到匹配结果",
         S.selectedSources.size === 0
           ? "当前未勾选任何来源，请点击「来源筛选」选择至少一个来源。"
+          : firstErr && S.selectedSources.size <= 2
+          ? firstErr
           : "可以尝试更换关键词、切换分类、开启「译搜」或强制刷新缓存重试。",
-        S.selectedSources.size > 0
+        S.selectedSources.size > 0,
+        extBtn
       );
     }
   } else {

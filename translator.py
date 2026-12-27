@@ -1381,7 +1381,7 @@ class AutoTranslator:
         else:
             kind = "general_en"
 
-        translate = enabled and has_cjk and not code
+        translate = enabled and has_cjk and not code and zone not in ("mrds", "telegram")
         zh_tw = to_traditional(orig) if has_cjk else orig
 
         # 并行预取按需日译（need_ja）与非创作者中文实词英译（不增加额外串行延迟）
