@@ -1027,7 +1027,7 @@ for _k, _ja_list in ACTRESS_JA_DICT.items():
 
 _ALL_DICT_KEYS = set(_ZH_EN_LC) | set(_ZH_JA_LC) | set(_ACTRESS_LC)
 
-ORIGINAL_SOURCES = {"tg_jisou", "tg_web", "web_search", "missav", "jable", "123av", "netflav", "javhd", "javgg"}
+ORIGINAL_SOURCES = {"tg_jisou", "tg_web", "web_search", "mrds", "missav", "jable", "123av", "netflav", "javhd", "javgg"}
 _EN_WORDS = {word for phrase in ZH_EN_DICT.values() for word in phrase.split()}
 _EN_WORDS.update({"cosplay", "porn", "video", "asian", "jav", "anime", "solo", "homemade", "hd"})
 _DICT_PATTERN = re.compile(

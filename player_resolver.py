@@ -8,6 +8,7 @@ from __future__ import annotations
 import concurrent.futures
 import html as html_mod
 import ipaddress
+import json
 import re
 import secrets
 import socket
@@ -48,7 +49,7 @@ JAV_HOSTS = (
     "javgg.net", "netflav.com", "javhdporn.net",
 )
 # yt-dlp 没有专用解析器（或已失效），直接解析页面更快
-SCRAPE_FIRST_HOSTS = ("erome.com", "porntrex.com", "rule34video.com", "porn300.com", "javbangers.com")
+SCRAPE_FIRST_HOSTS = ("mrds66.com", "erome.com", "porntrex.com", "rule34video.com", "porn300.com", "javbangers.com")
 # 这些来源的 media 就是正片；其他来源的 media 只是几秒的悬停预览
 FULL_MEDIA_SOURCES = ("coomer", "kemono", "e621")
 TG_HOSTS = ("t.me", "telegram.me", "telegram.org", "telegram.dog")
@@ -59,6 +60,7 @@ _M3U8 = re.compile(r"https?://[^\s\"'<>\\]+?\.m3u8(?:\?[^\s\"'<>\\]*)?", re.I)
 _PACKED = re.compile(r"\}\('((?:[^'\\]|\\.)*)',\s*(\d+),\s*(\d+),\s*'((?:[^'\\]|\\.)*)'\.split\('\|'\)", re.S)
 _HOST = re.compile(r"[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?\.?", re.I | re.ASCII)
 _FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
+_FAKE_IP6 = ipaddress.ip_network("2001:2::/48")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
@@ -89,6 +91,8 @@ def host_in(host: str, domains) -> bool:
 
 def _ip_ok(ip, literal: bool) -> bool:
     if ip.version == 6:
+        if ip in _FAKE_IP6:
+            return not literal
         inner = ip.ipv4_mapped or ip.sixtofour
         if ip in _NAT64:
             inner = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
@@ -312,6 +316,24 @@ def page_streams(page: str, base: str) -> list[Stream]:
             value = GenericIE._kvs_get_real_url(value, values.get("license_code", ""))
         url = urllib.parse.urljoin(base, value)
         out.append(_stream(url, _height(values.get(key + "_text", ""))))
+    if out:
+        return out
+    # DPlayer data-config JSON（如每日大赛等 Typecho 站点内嵌 HLS/MP4）
+    for tag in re.findall(r"<div\b[^>]*\bdata-config=[^>]*>", page, re.I | re.S):
+        if not re.search(r"""class=["'][^"']*\bdplayer\b""", tag, re.I):
+            continue
+        m_cfg = re.search(r"""\bdata-config=(["'])(.*?)\1""", tag, re.I | re.S)
+        if not m_cfg:
+            continue
+        try:
+            cfg = json.loads(html_mod.unescape(m_cfg.group(2)))
+            vid = cfg.get("video") if isinstance(cfg, dict) else None
+            vurl = (vid.get("url") or "").strip() if isinstance(vid, dict) else ""
+            if vurl and vurl.startswith(("http://", "https://", "/")):
+                out.append(_stream(urllib.parse.urljoin(base, vurl), 0))
+                break
+        except Exception:
+            continue
     if out:
         return out
     group = None

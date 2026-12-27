@@ -509,6 +509,9 @@ class Adapter:
         ref = self.referer()
         return {"Referer": ref} if ref else {}
 
+    def decode_thumb(self, raw: bytes) -> bytes:
+        return raw
+
     def _multi_search(
         self,
         q: str,
@@ -1834,6 +1837,120 @@ class JavGGAdapter(Adapter):
 # =========================================================================== #
 # 3. 福利姬 / Cosplay / 创作者 / 全网泄密聚合 (creator)
 # =========================================================================== #
+class MrdsAdapter(Adapter):
+    """每日大赛 (mrds66.com) — 中文热门视频/吃瓜/网红/Cos 聚合，支持关键词搜索与原生 /tag/ 标签直搜。"""
+    name = "mrds"
+    label = "每日大赛"
+    category = "creator"
+    hosts = ("mrds66.com", "ljsjlr.cn")
+    quality = 1.02
+    interval = 0.7
+    BASE = "https://www.mrds66.com"
+    _IMG_KEY = bytes([102, 53, 100, 57, 54, 53, 100, 102, 55, 53, 51, 51, 54, 50, 55, 48])
+    _IMG_IV = bytes([57, 55, 98, 54, 48, 51, 57, 52, 97, 98, 99, 50, 102, 98, 101, 49])
+
+    def referer(self) -> str:
+        return self.BASE + "/"
+
+    def decode_thumb(self, raw: bytes) -> bytes:
+        if not raw or len(raw) < 16:
+            return raw
+        # 已是明文图片直接放行
+        if (raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n"
+                or raw[:6] in (b"GIF87a", b"GIF89a")
+                or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")):
+            return raw
+        if len(raw) % 16 != 0:
+            return raw
+        try:
+            import pyaes
+            dec = pyaes.Decrypter(pyaes.AESModeOfOperationCBC(self._IMG_KEY, iv=self._IMG_IV))
+            out = dec.feed(raw) + dec.feed()
+            if out and (out[:3] == b"\xff\xd8\xff" or out[:8] == b"\x89PNG\r\n\x1a\n"
+                        or out[:6] in (b"GIF87a", b"GIF89a")
+                        or (out[:4] == b"RIFF" and out[8:12] == b"WEBP")):
+                return out
+        except Exception:
+            pass
+        return raw
+
+    def _parse_html(self, txt: str) -> list[Item]:
+        starts = [m.start() for m in re.finditer(r"<article\b", txt, re.I)]
+        out, seen = [], set()
+        for i, pos in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 4500)
+            b = txt[pos:end]
+            href = _first(r'<a[^>]*href="(/archives/\d+/?)"', b) or _first(r'content="(/archives/\d+/?)"', b)
+            if not href:
+                continue
+            aid = _first(r"/archives/(\d+)", href)
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            title = _clean(_strip_tags(_first(r'<h2[^>]*class="post-card-title"[^>]*>(.*?)</h2>', b)))
+            if not title:
+                continue
+            thumb = (
+                _first(r'z-bg-loader-url="(https?://[^"]+)"', b)
+                or _first(r'itemprop="thumbnailUrl"\s+content="(https?://[^"]+)"', b)
+                or _first(r'itemprop="image"\s+content="(https?://[^"]+)"', b)
+            )
+            author = _clean(_first(r'itemprop="name"\s+content="([^"]+)"', b)) or None
+            date_s = _first(r'itemprop="datePublished"\s+content="([^"]+)"', b) or _first(r'itemprop="dateModified"\s+content="([^"]+)"', b)
+            info_blk = _first(r'class="post-card-info"[^>]*>(.*?)</div>', b)
+            cat_spans = re.findall(r"<span[^>]*>([^<]+)</span>", info_blk)
+            tags: list[str] = []
+            if cat_spans:
+                raw_cats = _clean(cat_spans[-1]).strip("•· ")
+                if raw_cats and not re.search(r"\d{4}\s*年", raw_cats):
+                    tags = [t.strip() for t in re.split(r"[,，/]+", raw_cats) if t.strip()][:5]
+            out.append(Item(
+                uid="mrds:" + aid, source=self.name, id=aid, category=self.category,
+                title=title, url=self.BASE + href, thumb=_unescape(thumb),
+                author=author, created=_parse_time(date_s), tags=tags, kind="video",
+            ))
+        return out
+
+    def _search_normal(self, q: str, page: int) -> list[Item]:
+        q_enc = urllib.parse.quote(q, safe="")
+        url = f"{self.BASE}/search/{q_enc}/" if page <= 1 else f"{self.BASE}/search/{q_enc}/{page}/"
+        try:
+            txt = self.http.get_text(url, timeout=10)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            raise
+        return self._parse_html(txt)
+
+    def _search_tag(self, q: str, page: int) -> list[Item]:
+        tag = (q or "").strip()
+        if not tag or len(tag) > 24 or len(tag.split()) > 2:
+            return []
+        t_enc = urllib.parse.quote(tag, safe="")
+        url = f"{self.BASE}/tag/{t_enc}/" if page <= 1 else f"{self.BASE}/tag/{t_enc}/{page}/"
+        try:
+            txt = self.http.get_text(url, timeout=10)
+        except urllib.error.HTTPError:
+            return []
+        return self._parse_html(txt)
+
+    def search(self, q, page, sort, extra=None):
+        q = (q or "").strip()
+        self.limiter.throttle(self.name, self.interval)
+        if not q:
+            url = f"{self.BASE}/" if page <= 1 else f"{self.BASE}/page/{page}/"
+            return self._parse_html(self.http.get_text(url, timeout=10))
+        mode = (extra or {}).get("match_mode") or "smart"
+        if mode == "title" or len(q) > 24 or len(q.split()) > 2:
+            return self._search_normal(q, page)
+        return _merge_search_and_tag(
+            lambda: self._search_normal(q, page),
+            lambda: self._search_tag(q, page),
+            mode,
+            q,
+        )
+
+
 class NoodleMagAdapter(Adapter):
     """NoodleMagazine — 聚合 VK / OK / OnlyFans / 福利姬 / 全网视频的强力引擎。"""
     name = "noodlemag"
@@ -2633,6 +2750,7 @@ ALL_ADAPTER_CLASSES = (
     TelegramJiSouAdapter,
     TelegramWebAdapter,
     # 福利姬 / Cos / 创作者 / 全网聚合
+    MrdsAdapter,
     NoodleMagAdapter,
     EroMeAdapter,
     CoomerAdapter,
@@ -2670,6 +2788,7 @@ ALL_ADAPTER_CLASSES = (
 SOURCE_DEFAULTS = {
     "tg_jisou": {"enabled": True, "api_id": "", "api_hash": "", "bots": ["kuai", "jisou"], "proxy": "", "bot_timeout": 12},
     "tg_web": {"enabled": True, "channels": []},
+    "mrds": {"enabled": True},
     "noodlemag": {"enabled": True},
     "erome": {"enabled": True},
     "coomer": {"enabled": True},

@@ -363,7 +363,7 @@ def _title_similarity(intent: dict, raw_title: str, raw_snippet: str) -> float:
 _TRUSTED_SITE_SEARCH_SOURCES = frozenset({
     "missav", "jable", "123av", "netflav", "javbangers", "javhd", "javgg",
     "pornhub", "xvideos", "xnxx", "eporner", "porntrex", "tnaflix", "redtube",
-    "noodlemag", "erome", "iwara", "rule34video",
+    "mrds", "noodlemag", "erome", "iwara", "rule34video",
 })
 
 
@@ -1521,8 +1521,8 @@ class Handler(BaseHTTPRequestHandler):
                         if len(body) + len(chunk) > limit:
                             return self._json({"error": "thumbnail too large"}, 413)
                         body.extend(chunk)
-                    raw_bytes = bytes(body)
-                    if not mime.startswith("image/"):
+                    raw_bytes = ad.decode_thumb(bytes(body))
+                    if not mime.startswith("image/") or raw_bytes[:3] == b"\xff\xd8\xff":
                         sniffed = _sniff_image_mime(raw_bytes)
                         if not sniffed:
                             return self._json({"error": "expected image thumbnail"}, 502)
