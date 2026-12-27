@@ -361,6 +361,56 @@ function hideEmptyState() {
 
 const RENDER_CHUNK = 48;
 let renderLimit = RENDER_CHUNK;
+const refreshSeen = new Set(); // 记录当前搜索下已展示过的 uid，确保每次「换一批」都优先出不同视频
+
+function fisherYates(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function diversifyBySource(uids) {
+  const bySrc = new Map();
+  for (const uid of uids) {
+    const src = S.items.get(uid)?.source || "_";
+    if (!bySrc.has(src)) bySrc.set(src, []);
+    bySrc.get(src).push(uid);
+  }
+  const buckets = fisherYates([...bySrc.values()].map((list) => fisherYates(list)));
+  const out = [];
+  let idx = 0;
+  while (true) {
+    let pushed = false;
+    for (const b of buckets) {
+      if (idx < b.length) {
+        out.push(b[idx]);
+        pushed = true;
+      }
+    }
+    if (!pushed) break;
+    idx++;
+  }
+  return out;
+}
+
+function shuffleAndDiversifyUids(uids) {
+  const high = [];
+  const mid = [];
+  const low = [];
+  for (const uid of uids) {
+    const sc = S.items.get(uid)?.rel_score ?? 50;
+    if (sc >= 78) high.push(uid);
+    else if (sc >= 55) mid.push(uid);
+    else low.push(uid);
+  }
+  return [
+    ...diversifyBySource(high),
+    ...diversifyBySource(mid),
+    ...diversifyBySource(low),
+  ];
+}
 
 function renderAllCurrentItems() {
   const videoGrid = $("videoGrid");
@@ -777,8 +827,10 @@ function scheduleThrottledLoadMore(reason = "scroll") {
 
 // ---------------- Search & Streaming Orchestration ----------------
 
-function runSearch(reset = true) {
+function runSearch(reset = true, extraOpts = null) {
   if (S.view === "welcome") S.view = "search";
+  const replaceTop = Boolean(extraOpts && extraOpts.replaceTop);
+  const forceFresh = Boolean(extraOpts && extraOpts.forceFresh);
 
   if (reset) {
     abortActiveSearch();
@@ -787,6 +839,7 @@ function runSearch(reset = true) {
     S.page = 1;
     S.done = false;
     renderLimit = RENDER_CHUNK;
+    refreshSeen.clear();
     S.items = new Map();
     S.itemOrder = [];
     S.sourceStats = new Map();
@@ -847,7 +900,7 @@ function runSearch(reset = true) {
     page: pageNum,
     tgType: S.tgType,
     tgPages: S.tgPages,
-    fresh: S.fresh,
+    fresh: forceFresh || S.fresh,
     strict: S.strict,
     matchMode: S.matchMode,
     autoTranslate: S.autoTranslate,
@@ -874,7 +927,7 @@ function runSearch(reset = true) {
       if (batch.total != null) S.stream.total = Number(batch.total);
       if (batch.dedup_count != null) S.stream.dedupCount = Number(batch.dedup_count);
 
-      if (Array.isArray(batch.items) && batch.items.length > 0) {
+      if (Array.isArray(batch.items) && batch.items.length > 0 && !replaceTop) {
         appendStreamedItems(batch.items);
       }
       updateStreamMeta();
@@ -947,6 +1000,37 @@ function runSearch(reset = true) {
               S.itemOrder = finalOrder;
             }
             renderAllCurrentItems();
+          } else if (replaceTop) {
+            // 「换一批」翻到下一页时，把新拉回且未看过的视频打散去重后顶到首屏最前面
+            const freshNew = [];
+            for (const raw of finalItems) {
+              const it = normalizeItem(raw);
+              if (!it) continue;
+              const existed = S.items.has(it.uid);
+              S.items.set(it.uid, it);
+              if (!existed && !refreshSeen.has(it.uid)) {
+                freshNew.push(it.uid);
+              }
+            }
+            const unseenExisting = S.itemOrder.filter((uid) => !refreshSeen.has(uid) && !freshNew.includes(uid));
+            const combinedUnseen = shuffleAndDiversifyUids([...freshNew, ...unseenExisting]);
+            if (combinedUnseen.length > 0) {
+              const seenTail = S.itemOrder.filter((uid) => !combinedUnseen.includes(uid));
+              S.itemOrder = [...combinedUnseen, ...seenTail];
+              renderLimit = RENDER_CHUNK;
+              renderAllCurrentItems();
+              window.scrollTo({ top: 0, behavior: "smooth" });
+              showToast(`已换到第 ${pageNum} 页全新视频（+${freshNew.length} 条新结果）`, "ok");
+            } else {
+              S.done = true;
+              // 后端已无更多新页，洗牌重排已有池子确保视觉焕新
+              refreshSeen.clear();
+              S.itemOrder = shuffleAndDiversifyUids(S.itemOrder);
+              renderLimit = RENDER_CHUNK;
+              renderAllCurrentItems();
+              window.scrollTo({ top: 0, behavior: "smooth" });
+              showToast("已看完所有分页，已为你重新洗牌换新顺序");
+            }
           } else {
             appendStreamedItems(finalItems);
             if (S.items.size - prevSize === 0) S.done = true;
@@ -1357,7 +1441,7 @@ async function bootstrap() {
     const qInputVal = ($("q")?.value || "").trim();
     const targetQ = qInputVal || S.q;
     if (!targetQ && S.view !== "offline") {
-      showToast("请先输入关键词再刷新");
+      showToast("请先输入关键词再换一批");
       $("q")?.focus();
       return;
     }
@@ -1365,19 +1449,64 @@ async function bootstrap() {
       btn.classList.add("is-spinning");
       setTimeout(() => btn.classList.remove("is-spinning"), 650);
     }
-    if (S.view === "offline") {
-      S.q = qInputVal;
-      runSearch(true);
-      showToast("已刷新本地离线索引");
+    // 若用户修改了输入框关键词，按新词发起搜索
+    if (S.view === "welcome" || (qInputVal && qInputVal !== S.q && S.view !== "offline")) {
+      submitSearch(targetQ);
       return;
     }
-    S.q = targetQ;
-    if (S.view === "welcome") S.view = "search";
-    const prevFresh = S.fresh;
-    S.fresh = true;
-    runSearch(true);
-    S.fresh = prevFresh;
-    showToast(`正在强制刷新「${S.q}」的最新结果…`);
+    if (S.loading || S.streaming) {
+      showToast("正在检索中，请稍候…");
+      return;
+    }
+
+    // 把当前屏幕上已展示的卡片记入 refreshSeen，下次绝不重复排在最前
+    for (const el of document.querySelectorAll("#videoGrid .vcard[data-uid], #tgList [data-uid]")) {
+      if (el.dataset.uid) refreshSeen.add(el.dataset.uid);
+    }
+
+    // 找出当前内存中符合筛选条件且还没看过的条目
+    const unseenVisible = [];
+    for (const uid of S.itemOrder) {
+      if (refreshSeen.has(uid)) continue;
+      const it = S.items.get(uid);
+      if (it && matchesClientFilters(it)) unseenVisible.push(uid);
+    }
+
+    // 优先 0ms 秒换内存中未看过的新视频（按高/中/低相关度分层 + 多源交错洗牌）
+    if (unseenVisible.length >= 16 || (unseenVisible.length > 0 && (S.done || S.view === "offline"))) {
+      const picked = shuffleAndDiversifyUids(unseenVisible);
+      const pickedSet = new Set(picked);
+      const rest = S.itemOrder.filter((uid) => !pickedSet.has(uid));
+      S.itemOrder = [...picked, ...rest];
+      renderLimit = RENDER_CHUNK;
+      renderAllCurrentItems();
+      renderFooter();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      const remain = Math.max(0, picked.length - RENDER_CHUNK);
+      showToast(
+        remain > 0
+          ? `已为你换一批全新视频（还有 ${remain} 条未看）`
+          : `已为你换一批全新视频（${picked.length} 条）`,
+        "ok"
+      );
+      return;
+    }
+
+    // 内存中未看条目不足且后端还有下一页：自动拉取下一页（page=2,3,4...）的新视频顶到首屏
+    if (S.view === "search" && !S.done) {
+      showToast(`正在拉取第 ${S.page} 页全新视频…`);
+      runSearch(false, { replaceTop: true, forceFresh: true });
+      return;
+    }
+
+    // 所有结果已全部轮播完：清空已看记录并重新分层多源洗牌
+    refreshSeen.clear();
+    S.itemOrder = shuffleAndDiversifyUids(S.itemOrder);
+    renderLimit = RENDER_CHUNK;
+    renderAllCurrentItems();
+    renderFooter();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    showToast("已轮播完本词全部结果，已为你重新随机换一批");
   });
 
   $("tgBtn")?.addEventListener("click", openTgModal);
