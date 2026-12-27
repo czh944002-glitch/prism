@@ -63,6 +63,7 @@ from player_resolver import (  # noqa: E402
 from tg_client import TelegramJiSouManager, mask_proxy  # noqa: E402
 from translator import AutoTranslator, JAV_CODE_RE, normalize_code, to_traditional  # noqa: E402
 import subtitle_engine  # noqa: E402
+import semantic_reranker  # noqa: E402
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
@@ -76,7 +77,7 @@ DEFAULT_CONFIG = {
 }
 
 BLOCKED_RE = re.compile(
-    r"\b(?:loli|lolicon|shota|shotacon|underage|preteen|jailbait|childporn|child\s*porn|csam)\b",
+    r"\b(?:loli|lolicon|shota|shotacon|underage|preteen|puberty|jailbait|childporn|child\s*porn|csam)\b",
     re.IGNORECASE,
 )
 
@@ -235,6 +236,7 @@ def _build_adapters(cfg: dict, http: HttpClient, limiter: RateLimiter, tg: Teleg
 
 def build_state() -> State:
     cfg = load_config()
+    semantic_reranker.warmup()
     cfg_lock = threading.Lock()
     http = HttpClient(cfg.get("proxy") or None, float(cfg.get("timeout") or 18))
     limiter = RateLimiter()
@@ -588,23 +590,30 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
             continue
         pattern = matcher["combined"]
         term = matcher["orig"]
-        t_cnt = len(pattern.findall(title))
+        # Subtitle language is not evidence of country of origin. Apply only to
+        # positive matching, after the exact-phrase and exclusion checks.
+        origin = term.casefold() in ("国产", "國產", "chinese")
+        title_field = _SUB.sub("", title) if origin else title
+        label_field = _SUB.sub("", labels) if origin else labels
+        snippet_field = _SUB.sub("", snippet) if origin else snippet
+        t_cnt = len(pattern.findall(title_field))
         a_cnt = len(pattern.findall(author))
         if t_cnt or a_cnt:
             strong_hits += 1
-        freq = 2.0 * t_cnt + 3.0 * a_cnt + len(pattern.findall(labels))
+        freq = 2.0 * t_cnt + 3.0 * a_cnt + len(pattern.findall(label_field))
         if freq:
             direct.add(idx)
-        freq += 0.5 * len(pattern.findall(snippet))
+        freq += 0.5 * len(pattern.findall(snippet_field))
         matched_lang, matched_alias = "", ""
         if freq:
+            matched_fields = "\n".join((title_field, author, label_field)) if origin else primary_blob
             for lang, alias, pat in matcher["typed"]:
-                if pat.search(primary_blob):
+                if pat.search(matched_fields):
                     matched_lang, matched_alias = lang, alias
                     break
             if not matched_alias:
                 for lang, alias, pat in matcher["typed"]:
-                    if pat.search(snippet):
+                    if pat.search(snippet_field):
                         matched_lang, matched_alias = lang, alias
                         break
         if sub and term in ("中字", "中文字幕"):
@@ -631,6 +640,9 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
 
     # 普通标题中的 "part 12"、"HD 1080" 等不能作为跨源番号。
     if not code:
+        # Japanese distributors often prefix the catalog code with a studio number.
+        if it.category == "jav":
+            code_evidence = re.sub(r"(?i)\b\d{2,4}(?=[a-z]{2,6}-\d{2,6}\b)", "", code_evidence)
         for m in JAV_CODE_RE.finditer(code_evidence):
             if it.category == "jav" or re.search(r"[-_]|^FC2", m[0], re.I):
                 code = normalize_code(m[0])
@@ -664,8 +676,110 @@ def _candidate(it: Item, rank: int, quality: float, intent: dict, matchers: list
                      rank=rank, cov_tier=coverage, strong_hits=strong_hits)
 
 
+_FILLER = frozenset("the and for with from her his gets sex hot milf lady japanese hardcore amateur".split())
+_NON_VIDEO = re.compile(r"频道|頻道|图集|圖集|相册|相冊|写真|寫真|图片|圖片|\b(?:channels?|albums?|gallery|photos?)\b", re.I)
+_FOREIGN_ORIGIN = re.compile(
+    r"日本|韓國|韩国|泰國|泰国|歐美|欧美|越南|俄羅斯|俄罗斯|印度|菲律宾|菲律賓|"
+    r"\b(?:japanese|korean|thai|western|vietnamese|russian|indian|filipina)\b", re.I)
+
+
+def _cluster_titles(groups):
+    """Only join cross-site edits to an original anchor, never chain through a variant."""
+    buckets = {}
+    for key, copies in list(groups.items()):
+        anchor = copies[0].item
+        duration = anchor.duration or 0
+        if (key.startswith("code:") or anchor.kind != "video" or not math.isfinite(duration)
+                or duration < 60 or any(abs((r.item.duration or duration) - duration) > 12 for r in copies)):
+            continue
+        title = _normal(_QUALITY.sub("", anchor.title))
+        words = [w.removesuffix("s") for w in re.findall(r"[a-z]{3,}", title) if w not in _FILLER]
+        tokens = set(words)
+        if len(tokens) < 5:
+            continue
+        numbers = re.findall(r"\d+", title)
+        phrases = set(zip(words, words[1:], words[2:], words[3:]))
+        bucket = int(duration // 12)
+        match = None
+        for b in range(bucket - 1, bucket + 2):
+            for other, seconds, terms, digits, spans in buckets.get(b, ()):
+                delta = abs(duration - seconds)
+                if delta > min(12, duration * .025) or numbers != digits:
+                    continue
+                common = tokens & terms
+                if len(common) < 5 or all(r.item.source == anchor.source for r in other):
+                    continue
+                similarity = len(common) / len(tokens | terms)
+                if similarity >= .75 or (similarity >= .55 and phrases & spans and
+                                         (len(common) >= 7 or delta <= 1)):
+                    match = other
+                    break
+            if match:
+                break
+        if match:
+            match.extend(groups.pop(key))
+        else:
+            buckets.setdefault(bucket, []).append((copies, duration, tokens, numbers, phrases))
+
+
+def _title_penalty(title):
+    words = _normal(title).split()
+    repeats = len(words) - len(set(words))
+    stuffed = (len(words) >= 14 and repeats >= 4 or title.count("#") >= 6
+               or len(re.findall(r"[,，|、/]", title)) >= 8
+               or re.search(r"(?:[\u4e00-\u9fff]{18,})[a-zA-Z]\d+\b", title))
+    return (5 if stuffed else 0) + (3 if len(words) > 30 or len(title) > 155 else 0)
+
+
+def _diversify(head, terms):
+    # Similar cuts without enough evidence for a merge keep their own URLs.
+    # Spread repeated names or templates out within the head of the same tier.
+    seen = []
+    skip = _FILLER | {w for group in terms for alias in group for w in _normal(alias).split()}
+    for i, (key, card) in enumerate(head):
+        title = _normal(card["title"])
+        words = [w for w in title.split() if w not in skip and w.isascii() and w.isalpha() and len(w) >= 4]
+        pairs = {(w, other) for j, w in enumerate(words) for other in words[j + 1:j + 4] if w != other}
+        if words and len(words[0]) >= 6:
+            pairs.add((words[0], ""))
+        duration = card["duration"] or 0
+        template = re.sub(r"\d+(?:mp4)?$", "", title.replace(" ", ""))
+        duplicate = len(template) >= 18 and any(template == prev for prev, _, _ in seen)
+        if duplicate or any(duration and abs(duration - sec) < duration * .1 and pairs & other
+                            for _, sec, other in seen):
+            video, tier, fallback, _, score, rrf = key
+            if duplicate and _title_penalty(card["title"]) >= 5:
+                tier = max(1, tier - 1)
+                score -= 16
+            score -= 7
+            head[i] = ((video, tier, fallback, score, score, rrf), card)
+            card["score"] = round(max(0, min(100, score)), 2)
+        else:
+            seen.append((template, duration, pairs))
+    head.sort(key=lambda pair: pair[0], reverse=True)
+
+
+def _rerank(head, query):
+    # Only verified video cards are eligible. A strong semantic match may bridge one
+    # coverage level, without changing the displayed lexical evidence.
+    logits = semantic_reranker.scores(query, [card["title"] for _, card in head])
+    if logits is None:
+        return
+    for i, logit in enumerate(logits):
+        (video, tier, fallback, _, score, rrf), card = head[i]
+        bonus = 10 / (1 + math.exp(-max(-20, min(20, logit)) / 1.6)) - 4
+        if tier < 3 and logit >= 3:
+            tier += 1
+            bonus += 16
+        score += bonus
+        card["score"] = round(min(100, score), 2)
+        head[i] = ((video, tier, fallback, score, score, rrf), card)
+    head.sort(key=lambda pair: pair[0], reverse=True)
+
+
 def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: str,
-                intent: dict, zone: str = "all", match_mode: str = "smart") -> tuple[list[dict], int]:
+                intent: dict, zone: str = "all", match_mode: str = "smart",
+                rerank: bool = True) -> tuple[list[dict], int]:
     assert STATE
     rows = [row for n in names for row in per_source.get(n, [])]
     if not rows:
@@ -692,6 +806,18 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     term_count = max(1, len(intent["terms"]))
     is_empty_query = intent.get("type") == "empty"
     domain = intent.get("domain_hint")
+    # Keep natural word order and particles for the encoder, without negative filters.
+    query = intent.get("query_text") or " ".join(g[0] for g in intent["terms"] if g)
+    domestic = any(g[0] in ("国产", "國產") for g in intent["terms"] if g)
+    video_first = zone == "all" and not is_empty_query and not _NON_VIDEO.search(query)
+    refine = video_first and sort == "relevance"
+    if video_first:
+        _cluster_titles(groups)
+    has_full_length = refine and any(r.item.kind == "video" and r.cov_tier >= 2 and
+                                     (r.item.duration or 0) >= 30 for r in rows)
+
+    def verified_video(r):
+        return video_first and r.item.kind == "video" and r.tier == 1
 
     def relevance(r):
         if is_empty_query:
@@ -707,8 +833,16 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
                     base += 6
                 elif domain in ("creator", "mrds") and r.item.category in ("creator", "mrds"):
                     base += 4
-                if r.item.kind != "video":
+                if video_first and r.item.kind != "video":
                     base -= 12 if r.item.kind in ("web", "channel") else 7
+                if refine and r.item.kind == "video":
+                    base -= _title_penalty(r.item.title)
+                    if r.cov_tier == 3 and r.strong_hits < term_count:
+                        base -= 5  # 全词靠标签补齐时，给标题和作者直接命中的结果留出优势。
+                    if domestic and r.cov_tier < 3 and _FOREIGN_ORIGIN.search(r.item.title):
+                        base -= 6
+                    if has_full_length and 0 < (r.item.duration or 0) < 30:
+                        base -= 4
             return base
         if r.tier == 2:
             return 18.0 + (3.0 if r.sub_zh else 0.0) + 10.0 * r.title_sim
@@ -724,7 +858,7 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
     merged = []
     for copies in groups.values():
         copies.sort(
-            key=lambda r: (r.tier == 1, r.tier == 2, r.cov_tier, int(relevance(r) // 4),
+            key=lambda r: (verified_video(r), r.tier == 1, r.tier == 2, r.cov_tier, int(relevance(r) // 4),
                            r.sub_zh, r.resolution, r.rrf),
             reverse=True,
         )
@@ -754,13 +888,21 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
                 if len(fallbacks) >= 4:
                     break
         card.update(link(best), score=round(min(100, score), 2), match_reason=best.reason, cov_tier=best.cov_tier,
-                    alternatives=alt_links, thumb_fallbacks=fallbacks)
+                    alternatives=alt_links, alt_sources=list(dict.fromkeys(a["source"] for a in alt_links)),
+                    thumb_fallbacks=fallbacks)
         if primary_tp and not card.get("thumb_proxy"):
             card["thumb_proxy"] = primary_tp
         order = {"latest": item.created or 0, "duration": item.duration or 0}
         primary = _rank(item) if sort == "hot" else order.get(sort, score)
-        merged.append(((best.cov_tier, best.tier == 2, primary, score, rrf), card))
+        merged.append(((verified_video(best), best.cov_tier, best.tier == 2, primary, score, rrf), card))
     merged.sort(key=lambda pair: pair[0], reverse=True)
+    if refine and rerank and query and not intent.get("code"):
+        # Verified videos form a contiguous prefix. Keep the tail out of both passes.
+        head = [(key, card) for key, card in merged[:48] if key[0]]
+        if len(head) > 1:
+            _rerank(head, query)
+            _diversify(head, intent["terms"])
+            merged[:len(head)] = head
     return [card for _, card in merged], len(rows) - len(merged)
 
 
@@ -836,6 +978,7 @@ def offline_search(q: str, tags: list[str], names: list[str]) -> list[dict]:
 
 
 _SEARCH_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="prism-search")
+_RECALL_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="prism-recall")
 _BG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prism-bg")
 _CODE_SOURCES = {"noodlemag", "pornhub", "xvideos", "xnxx", "xhamster", "eporner", "porntrex",
                  "web_search", "web_video"}
@@ -1037,12 +1180,12 @@ def search_events(qs: dict, stream: bool = True):
             it = Item(**{k: v for k, v in entry.items() if k in Item.__dataclass_fields__})
             local.setdefault(it.source, []).append(it)
 
-    def collect(name):
+    def collect(name, supplement="", lang=""):
         ad = adapters[name]
         t0 = time.monotonic()
-        alt_queries = STATE.translator.queries_for_source(name, tr, zone=zone)
+        alt_queries = [supplement] if supplement else STATE.translator.queries_for_source(name, tr, zone=zone)
         term = alt_queries[0] if alt_queries else tr["orig"]
-        src_extra = {**extra, "alt_queries": alt_queries}
+        src_extra = {**extra, "alt_queries": alt_queries, "supplement": lang}
         raw = local.get(name, []) if offline else ad.search(term, page, adapter_sort, src_extra) or []
         rows, seen = [], set()
         tier2_cap = 24 if zone == "jav" else 18
@@ -1067,8 +1210,50 @@ def search_events(qs: dict, stream: bool = True):
             rows.clear()
         return rows, len(raw), int((time.monotonic() - t0) * 1000)
 
-    def snapshot():
-        items, count = merge_items(per_source, names, canonical, intent, zone=zone, match_mode=match_mode)
+    def supplement_recall():
+        if (offline or zone != "all" or canonical != "relevance" or len(tr["core_zh"]) < 3
+                or intent["exact_phrases"] or intent["code"] or intent["names"] or _NON_VIDEO.search(tr["orig"])):
+            return
+        # Count distinct fully verified videos, not raw hits or alternate sources.
+        covered = {r.key for rows in per_source.values() for r in rows
+                   if r.item.kind == "video" and r.strong_hits >= len(matchers)}
+        budget = min(1.05, started + 5.5 - time.monotonic())
+        if len(covered) >= 10 or budget < .2:
+            return
+        pending = {}
+        for name, first, second in (("123av", 1, 2), ("netflav", 1, 2), ("missav", 0, 2)):
+            if not stats.get(name, {}).get("ok"):
+                continue
+            ja = name != "123av" and len(tr["core_ja"]) >= 3
+            core = tr["core_ja" if ja else "core_zh"]
+            term = f"{core[first]} {core[second]}"
+            pending[_RECALL_POOL.submit(collect, name, term, "ja" if ja else "cn")] = name
+        done, late = concurrent.futures.wait(pending, timeout=budget)
+        for job in late:
+            job.cancel()
+        for job in done:
+            if job.exception():
+                continue
+            name = pending[job]
+            rows, raw, ms = job.result()
+            seen = {r.item.uid for r in per_source[name]}
+            added = [r for r in rows if r.item.uid not in seen and r.item.kind == "video"
+                     and r.tier == 1 and len(r.terms) >= 2]
+            per_source[name].extend(added)
+            counts[name] += len(added)
+            st = stats[name]
+            st["raw"] += raw
+            st["filtered"] += raw - len(added)
+            st.update(count=counts[name], supplement=len(added), ms=st["ms"] + ms, elapsed_ms=st["ms"] + ms)
+            for r in added:
+                if r.item.thumb:
+                    _register_thumb(name, r.item.thumb)
+            if added:
+                _BG_POOL.submit(persist_items, [r.item for r in added])
+
+    def snapshot(final=False):
+        items, count = merge_items(per_source, names, canonical, intent, zone=zone, match_mode=match_mode,
+                                   rerank=final)
         return {"items": items, "total": len(items), "dedup_count": count}
 
     futures = {_SEARCH_POOL.submit(collect, n): n for n in names}
@@ -1138,8 +1323,6 @@ def search_events(qs: dict, stream: bool = True):
                     b_name, b_label, b_stat = pending_batch
                     pending_batch = None
                     last_emit = now_m
-                    if not futures:
-                        result = snapshot()
                     # 后续只推送轻量进度（不反复重传上千条全量 JSON），最终由 done 一次性收口
                     yield "batch", {
                         "items": [],
@@ -1151,12 +1334,12 @@ def search_events(qs: dict, stream: bool = True):
                         "completed": len(stats),
                         "total_sources": len(names),
                     }
-            elif not stream and not futures:
-                result = snapshot()
     finally:
         for future in futures:
             future.cancel()
 
+    supplement_recall()
+    result = snapshot(final=True)
     payload = {**meta, **result, "stats": stats, "translations": tr, "counts": counts,
                "errors": errors, "elapsed_ms": elapsed(), "cached": False, "offline": offline,
                "page": 1 if offline else page, "sort": sort}
@@ -1524,6 +1707,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "version": "2.0",
                     "curl_cffi": HAS_CURL_CFFI,
+                    "reranker": semantic_reranker.status(),
                     "sources": sorted(STATE.adapters.keys()),
                     "source_count": len(STATE.adapters),
                     "time": time.time(),

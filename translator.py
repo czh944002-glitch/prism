@@ -130,7 +130,12 @@ def to_traditional(text: str) -> str:
 # 搜片高频词精准词典（中→英 / 中→日繁 / 女优中→日英）
 # --------------------------------------------------------------------------- #
 ZH_EN_DICT: dict[str, str] = {
-    "福利姬": "cosplay amateur",
+    "福利姬": "cosplay model",
+    "网黄": "adult creator",
+    "纯欲": "innocent looking",
+    "白月光": "first love",
+    "私教": "personal trainer",
+    "学姐": "upperclasswoman",
     "黑丝": "black stockings",
     "白丝": "white stockings",
     "肉丝": "nude pantyhose",
@@ -382,9 +387,9 @@ ZH_EN_DICT: dict[str, str] = {
     "同人": "doujin",
     "写真": "gravure cosplay",
     "套图": "photobook",
-    "反差": "contrast",
-    "反差婊": "contrast",
-    "露出": "public flashing",
+    "反差": "double life",
+    "反差婊": "double life",
+    "露出": "flashing",
     "户外": "outdoor",
     "温泉": "onsen",
     "按摩": "massage",
@@ -512,7 +517,13 @@ ZH_EN_EXTRA: dict[str, list[str]] = {
     "白丝": ["white pantyhose", "white tights", "white thigh highs"],
     "国产": ["china", "mainland chinese", "中国", "中國", "大陆", "大陸"],
     "欧美": ["european", "american"],
-    "反差": ["contrasting", "double life", "fancha"],
+    "反差": ["fancha", "secret life"],
+    "露出": ["exhibitionist", "exhibitionism"],
+    "瑜伽裤": ["yoga leggings"],
+    "足控": ["foot worship", "feet fetish"],
+    "后入": ["doggystyle", "from behind"],
+    "私教": ["fitness trainer", "personal coach"],
+    "学姐": ["female senpai", "senior schoolmate"],
     "主播": ["camgirl", "webcam model"],
     "私拍": ["amateur", "home video"],
     "按摩": ["masseuse", "masseur"],
@@ -619,6 +630,12 @@ ZH_JA_DICT: dict[str, list[str]] = {
     "精油按摩": ["オイルマッサージ"],
     "吊带袜": ["ガーターストッキング"],
     "健身房": ["ジム"],
+    "私教": ["パーソナルトレーナー", "専属トレーナー"],
+    "学姐": ["女先輩", "女子の先輩"],
+    "纯欲": ["清楚系"],
+    "网黄": ["裏垢女子"],
+    "白月光": ["初恋の人"],
+    "足控": ["足フェチ"],
     "白丝": ["白スト", "白タイツ", "ニーハイ"],
     "肉丝": ["パンスト", "肌色ストッキング", "ストッキング"],
     "渔网袜": ["網タイツ", "ガーター"],
@@ -1117,6 +1134,8 @@ _EN_ALIASES = {
 }
 _EN_WORDS.update(_EN_ALIASES)
 _ZH_ALIASES = {
+    "私教": ["私人教练", "私人教練", "健身教练", "健身教練"],
+    "女上司": ["女性上司", "女主管", "女老板", "女老闆"],
     "黑丝": ["黑色丝袜", "黑色絲襪", "黑色連褲襪", "黑色裤袜"],
     "白丝": ["白色丝袜", "白色絲襪", "白色連褲襪"],
     "丝袜": ["连裤袜", "連褲襪", "裤袜", "褲襪"],
@@ -1163,8 +1182,8 @@ def _compact_en(parts: list[str]) -> str:
     words = []
     for part in parts:
         merged = _dedup_list(words + part.split())
-        if len(merged) <= 3 or not words:
-            words = merged[:3]
+        if len(merged) <= 4 or not words:
+            words = merged[:4]
     return " ".join(words)
 
 
@@ -1556,7 +1575,7 @@ class AutoTranslator:
         protected = set(names)
         for word, tag in tokens:
             if (tag == "unknown" and CJK_RE.search(word) and len(word) <= 4
-                    and not word.endswith(("衣", "裙", "裤", "袜", "装", "服", "房", "室", "店", "馆", "师"))):
+                    and not word.endswith(("衣", "裙", "裤", "袜", "装", "服", "房", "室", "店", "馆", "师", "厅", "舍"))):
                 protected.add(word)
         entities = {_ZH_EN_LC.get(w.lower(), w.lower()) for w, _ in tokens}
         has_entity = bool(entities & (_CHARACTERS | _GAMES))
@@ -1609,6 +1628,9 @@ class AutoTranslator:
                 ai = rewrite.result(timeout=max(0, deadline - time.monotonic())) or {}
             except Exception:
                 rewrite.cancel()
+        if ai and "反差" in orig and re.search(
+                r"\bcontrast\w*\b", " ".join([ai["en_query"], *ai["en_aliases"]]), re.I):
+            ai = {}
 
         term_groups: list[list[str]] = []
         term_meta: list[dict] = []
@@ -1749,6 +1771,7 @@ class AutoTranslator:
 
         intent = {
             "type": kind,
+            "query_text": orig,
             "code": code,
             "extra": extra if code else "",
             "terms": term_groups,
@@ -1820,6 +1843,10 @@ class AutoTranslator:
 
         if source_name == "mrds" and len(core_zh) > 1 and has_cjk:
             return _dedup_list([zh_single, orig])
+        # 本土口语在支持中文的站点保留原词，避免按英文抽象概念泛搜。
+        if zone == "all" and has_cjk and re.search(r"反差|纯欲|純欲|网黄|網黃|白月光|福利姬|学姐|學姐", orig) and source_name in {
+                "eporner", "noodlemag", "pornhub", "redtube", "xvideos", "xnxx", "xhamster"}:
+            return _dedup_list([zh_single, orig, en] if intent.get("domain_hint") == "mrds" else [orig, zh_single, en])
         if has_cjk and intent.get("domain_hint") == "mrds" and source_name in {
                 "eporner", "noodlemag", "erome", "coomer", "kemono"}:
             return _dedup_list([zh_single, en, orig])
@@ -1847,6 +1874,8 @@ class AutoTranslator:
             if source_name == "123av":
                 if intent.get("actresses"):
                     return _dedup_list([ja_pair or ja, zh_tw, orig, en_pair or en_clean])
+                if zone == "all" and len(core_zh) >= 3 and len(orig) <= 24:
+                    return _dedup_list([orig, ja_pair, zh_pair])
                 if is_title or len(core_ja) >= 2:
                     return _dedup_list([ja_pair, zh_pair, ja_single, zh_single, en_pair, ja_second, short_orig, short_tw])
                 return _dedup_list([ja, orig, zh_tw, en_clean])

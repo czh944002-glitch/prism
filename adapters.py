@@ -1298,14 +1298,14 @@ class MissAVAdapter(Adapter):
             out.append(re.sub(r"https?://[^/]*fourhoi\.com/", "https://d.surrit.com/", url, count=1, flags=re.I))
         return out
 
-    def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True) -> list[Item]:
+    def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True, timeout=None) -> list[Item]:
         q = (q or "").strip() or "中文"
         if throttle:
             self.limiter.throttle(self.name, self.interval)
         url = f"https://missav.live/{lang}/search/" + urllib.parse.quote(q, safe="")
         params = {"page": page} if page > 1 else None
         try:
-            txt = self.http.get_text(url, params=params)
+            txt = self.http.get_text(url, params=params, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return []
@@ -1350,6 +1350,8 @@ class MissAVAdapter(Adapter):
         return _fetch_paired_pages(lambda term, p, thr: self._search_once(term, p, lang=lang, throttle=thr), q, page)
 
     def search(self, q, page, sort, extra=None):
+        if (extra or {}).get("supplement"):
+            return self._search_once(q, 2 * page - 1, lang=extra["supplement"], timeout=1)
         tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
         intent = (tr or {}).get("intent") or {}
         orig = (tr or {}).get("orig") or (q or "").strip()
@@ -1542,14 +1544,14 @@ class Av123Adapter(Adapter):
     def referer(self) -> str:
         return "https://123av.com/"
 
-    def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True) -> list[Item]:
+    def _search_once(self, q: str, page: int, lang: str = "cn", throttle: bool = True, timeout=None) -> list[Item]:
         q = (q or "").strip() or "中文"
         if throttle:
             self.limiter.throttle(self.name, self.interval)
         url = f"https://123av.com/{lang}/search"
         params = {"keyword": q, "page": page}
         try:
-            txt = self.http.get_text(url, params=params)
+            txt = self.http.get_text(url, params=params, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return []
@@ -1591,6 +1593,8 @@ class Av123Adapter(Adapter):
         return _fetch_paired_pages(lambda term, p, thr: self._search_once(term, p, lang=lang, throttle=thr), q, page)
 
     def search(self, q, page, sort, extra=None):
+        if (extra or {}).get("supplement"):
+            return self._search_once(q, 2 * page - 1, timeout=1)
         tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
         intent = (tr or {}).get("intent") or {}
         if intent.get("code"):
@@ -1693,12 +1697,13 @@ class NetflavAdapter(Adapter):
             out.append(re.sub(r"https?://[^/]*surrit\.com/", "https://fourhoi.com/", url, count=1, flags=re.I))
         return out
 
-    def _search_once(self, q: str, page: int, throttle: bool = True) -> list[Item]:
+    def _search_once(self, q: str, page: int, throttle: bool = True, timeout=None) -> list[Item]:
         q = (q or "").strip() or "cosplay"
         if throttle:
             self.limiter.throttle(self.name, self.interval)
         try:
-            txt = self.http.get_text("https://netflav.com/search", params={"type": "title", "keyword": q, "page": page})
+            txt = self.http.get_text("https://netflav.com/search", params={"type": "title", "keyword": q, "page": page},
+                                     timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return []
@@ -1764,6 +1769,8 @@ class NetflavAdapter(Adapter):
         return out
 
     def search(self, q, page, sort, extra=None):
+        if (extra or {}).get("supplement"):
+            return self._search_once(q, 2 * page - 1, timeout=1)
         tr = (extra or {}).get("tr") if isinstance(extra, dict) else None
         intent = (tr or {}).get("intent") or {}
         if intent.get("code"):
@@ -2272,9 +2279,9 @@ class RedGifsAdapter(Adapter):
         self._exp = 0.0
         self._lock = threading.Lock()
 
-    def _temp_token(self) -> str:
+    def _temp_token(self, refresh: bool = False) -> str:
         with self._lock:
-            if not self._token or time.time() > self._exp - 60:
+            if refresh or not self._token or time.time() > self._exp - 60:
                 d = self.http.get_json(self.API + "/v2/auth/temporary")
                 self._token = d.get("token") or ""
                 self._exp = time.time() + 3000
@@ -2300,11 +2307,11 @@ class RedGifsAdapter(Adapter):
             user_token = user_token[7:].strip()
         if user_token and self._jwt_expired(user_token):
             user_token = ""
-        return {"Authorization": "Bearer " + (user_token or self._temp_token())}
+        return {"Authorization": "Bearer " + (user_token or self._temp_token(refresh=force_temp))}
 
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip()
-        order = {"new": "latest", "strict": "best"}.get(sort, "hot")
+        order = {"new": "latest", "hot": "trending"}.get(sort, "score")
         hdrs = self._headers()
         if q:
             self.limiter.throttle(self.name, self.interval)
@@ -2313,7 +2320,7 @@ class RedGifsAdapter(Adapter):
                 try:
                     d = self.http.get_json(
                         self.API + "/v2/gifs/search",
-                        params={"search_text": q, "query": q, "count": 48, "page": page, "order": order},
+                        params={"query": q, "count": 48, "page": page, "order": order},
                         headers=hdrs,
                     )
                     if d.get("noResults") or str(d.get("total")) == "0":
@@ -2323,10 +2330,10 @@ class RedGifsAdapter(Adapter):
                         return found
                     break
                 except urllib.error.HTTPError as exc:
-                    if exc.code in (400, 401, 403) and attempt == 0:
+                    if exc.code in (401, 403) and attempt == 0:
                         hdrs = self._headers(force_temp=True)
                         continue
-                    break
+                    raise
             # 有明确查询时，空结果不能用最后一个词或热门频道补齐。
             return []
         self.limiter.throttle(self.name, self.interval)
@@ -2376,7 +2383,7 @@ class RedGifsAdapter(Adapter):
         tags = [str(t) for t in (g.get("tags") or [])]
         return Item(
             uid="redgifs:" + gid, source=self.name, id=gid, category=self.category,
-            title=" ".join(tags[:4]) or gid,
+            title=_clean(g.get("description") or "")[:240] or " ".join(tags[:4]) or gid,
             url="https://www.redgifs.com/watch/" + gid,
             media=media, thumb=urls.get("poster") or urls.get("thumbnail") or "",
             duration=float(g["duration"]) if g.get("duration") else None,
