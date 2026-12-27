@@ -2219,8 +2219,26 @@ class RedGifsAdapter(Adapter):
                 self._exp = time.time() + 3000
             return self._token
 
-    def _headers(self) -> dict:
-        user_token = (self.cfg.get("user_token") or "").strip()
+    @staticmethod
+    def _jwt_expired(tok: str) -> bool:
+        try:
+            parts = tok.split(".")
+            if len(parts) != 3:
+                return False
+            pad = "=" * (-len(parts[1]) % 4)
+            import base64
+            payload = json.loads(base64.urlsafe_b64decode(parts[1] + pad).decode("utf-8", "replace"))
+            exp = payload.get("exp")
+            return bool(isinstance(exp, (int, float)) and time.time() >= exp - 30)
+        except Exception:
+            return False
+
+    def _headers(self, force_temp: bool = False) -> dict:
+        user_token = "" if force_temp else (self.cfg.get("user_token") or "").strip()
+        if user_token.lower().startswith("bearer "):
+            user_token = user_token[7:].strip()
+        if user_token and self._jwt_expired(user_token):
+            user_token = ""
         return {"Authorization": "Bearer " + (user_token or self._temp_token())}
 
     def search(self, q, page, sort, extra=None):
@@ -2230,27 +2248,38 @@ class RedGifsAdapter(Adapter):
         if q:
             self.limiter.throttle(self.name, self.interval)
             # /v2/gifs/search 支持临时 token 直接全文+标签检索（无需用户 token）
-            try:
-                d = self.http.get_json(
-                    self.API + "/v2/gifs/search",
-                    params={"search_text": q, "count": 48, "page": page, "order": order},
-                    headers=hdrs,
-                )
-                found = [it for it in (self._item(g) for g in (d.get("gifs") or [])) if it]
-                if found:
-                    return found
-            except urllib.error.HTTPError:
-                pass
+            for attempt in range(2):
+                try:
+                    d = self.http.get_json(
+                        self.API + "/v2/gifs/search",
+                        params={"search_text": q, "query": q, "count": 48, "page": page, "order": order},
+                        headers=hdrs,
+                    )
+                    found = [it for it in (self._item(g) for g in (d.get("gifs") or [])) if it]
+                    if found:
+                        return found
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (400, 401, 403) and attempt == 0:
+                        hdrs = self._headers(force_temp=True)
+                        continue
+                    break
         self.limiter.throttle(self.name, self.interval)
         # 回退到 niches：多词时取核心词避免 niches tags 精确匹配落空
         niche_tag = q.split()[-1] if (q and " " in q) else q
         params = {"count": 6, "page": 1}
         if niche_tag:
             params["tags"] = niche_tag
-        try:
-            d = self.http.get_json(self.API + "/v2/niches", params=params, headers=hdrs)
-        except urllib.error.HTTPError:
-            return []
+        d = {}
+        for attempt in range(2):
+            try:
+                d = self.http.get_json(self.API + "/v2/niches", params=params, headers=hdrs)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 401, 403) and attempt == 0:
+                    hdrs = self._headers(force_temp=True)
+                    continue
+                return []
         niches = [n for n in (d.get("niches") or []) if n.get("id")][:2]
         if not niches:
             return []
@@ -2260,7 +2289,7 @@ class RedGifsAdapter(Adapter):
                 g = self.http.get_json(
                     self.API + "/v2/niches/%s/gifs" % urllib.parse.quote(n["id"], safe=""),
                     params={"count": 40, "page": page, "order": order},
-                    headers=self._headers(),
+                    headers=hdrs,
                 )
                 return [self._item(raw) for raw in (g.get("gifs") or [])]
             except Exception:
