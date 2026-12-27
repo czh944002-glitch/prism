@@ -1,6 +1,6 @@
 // Source Filter Popover (27 Sources Grouped by Category, Health Dots, Latency & Hit Counts)
 
-import { CATEGORY_LABELS, CATEGORY_ORDER, S, esc, getSourceLabel } from "./state.js";
+import { CATEGORY_LABELS, CATEGORY_ORDER, IMAGE_CAPABLE_SOURCES, S, esc, getSourceLabel } from "./state.js";
 
 let isOpen = false;
 let hooksRef = {};
@@ -96,6 +96,7 @@ function positionPopover() {
 
 function getScopedSources() {
   if (S.category === "all") return S.allSources;
+  if (S.category === "image") return S.allSources.filter((s) => IMAGE_CAPABLE_SOURCES.has(s.name));
   return S.allSources.filter((s) => s.category === S.category);
 }
 

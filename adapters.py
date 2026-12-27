@@ -51,11 +51,13 @@ UA = (
 
 CATEGORIES = [
     {"id": "all", "label": "⚡ 全网聚合"},
+    {"id": "mrds", "label": "🏆 每日大赛"},
     {"id": "telegram", "label": "✈ 纸飞机极搜"},
     {"id": "creator", "label": "🎭 福利姬 / Cos"},
     {"id": "jav", "label": "🎌 日韩 / JAV"},
     {"id": "tube", "label": "📺 主流视频站"},
     {"id": "anime3d", "label": "🎨 3D / 动漫"},
+    {"id": "image", "label": "🖼 图片专栏"},
     {"id": "web", "label": "🌐 全网引擎"},
 ]
 
@@ -455,7 +457,8 @@ class Item:
         d = asdict(self)
         s = urllib.parse.quote(self.source, safe="")
         d["thumb_proxy"] = ("/thumb?u=" + urllib.parse.quote(self.thumb, safe="") + "&s=" + s) if self.thumb else ""
-        d["media_proxy"] = ["/media?u=" + urllib.parse.quote(m, safe="") + "&s=" + s for m in self.media]
+        media_ep = "/thumb?u=" if self.kind in ("image", "photo") else "/media?u="
+        d["media_proxy"] = [media_ep + urllib.parse.quote(m, safe="") + "&s=" + s for m in self.media]
         return d
 
 
@@ -613,7 +616,7 @@ class PornHubAdapter(Adapter):
             thumb = (
                 _first(r'data-mediumthumb="([^"]+)"', b)
                 or _first(r'data-image="(https?[^"]+)"', b)
-                or _first(r'<img[^>]*src="(https?[^"]+)"', b)
+                or _first(r'<img[^>]*?\bsrc="(https?[^"]+)"', b)
             )
             dur = _parse_duration(_first(r'<var[^>]*class="[^"]*duration[^"]*"[^>]*>([^<]+)</var>', b))
             preview = _first(r'data-mediabook="([^"]+)"', b)
@@ -837,7 +840,7 @@ class EpornerAdapter(Adapter):
                 continue
             seen.add(vid)
             title = _first(r'<p class="mbtit"><a[^>]*>([^<]+)</a>', b) or _first(r'<img[^>]*alt="([^"]+)"', b)
-            thumb = _first(r'<img[^>]*src="(https?[^"]+)"', b) or _first(r'<img[^>]*data-src="(https?[^"]+)"', b)
+            thumb = _first(r'<img[^>]*?\bsrc="(https?[^"]+)"', b) or _first(r'<img[^>]*?\bdata-src="(https?[^"]+)"', b)
             out.append(Item(
                 uid="eporner:" + vid, source=self.name, id=vid, category=self.category,
                 title=_clean(title), url="https://www.eporner.com" + href, thumb=_unescape(thumb),
@@ -909,7 +912,7 @@ class Porn300Adapter(Adapter):
                 continue
             seen.add(vid)
             title = _first(r'<h3[^>]*>([^<]+)</h3>', b) or _first(r'<img[^>]*alt="([^"]+)"', b)
-            thumb = _first(r'data-src="(https?[^"]+)"', b) or _first(r'<img[^>]*src="(https?[^"]+)"', b)
+            thumb = _first(r'data-src="(https?[^"]+)"', b) or _first(r'<img[^>]*?\bsrc="(https?[^"]+)"', b)
             out.append(Item(
                 uid="porn300:" + vid, source=self.name, id=vid, category=self.category,
                 title=_clean(title), url="https://www.porn300.com" + href, thumb=_unescape(thumb),
@@ -1181,7 +1184,7 @@ class TnaFlixAdapter(Adapter):
                 continue
             seen.add(vid)
             title = _first(r'class="video-title[^"]*"[^>]*>(.*?)</a>', b) or _first(r'<img[^>]*alt="([^"]+)"', b)
-            thumb = _first(r'<img[^>]*data-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+            thumb = _first(r'<img[^>]*?\bdata-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b)
             trailer = _first(r'data-trailer="(https?://[^"]+)"', b)
             dur = _parse_duration(_first(r'video-duration">([^<]+)<', b))
             author = _clean(_first(r'href="https?://www\.tnaflix\.com/profile/[^"]+"[^>]*>([^<]+)<', b)) or None
@@ -1300,7 +1303,7 @@ class MissAVAdapter(Adapter):
             clean_title = _clean(_strip_tags(title))
             if clean_title == "item.title":
                 continue
-            thumb = _first(r'<img[^>]*data-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+            thumb = _first(r'<img[^>]*?\bdata-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b)
             prev = _first(r'<video[^>]*data-src="(https?://[^"]+)"', b)
             dur = _parse_duration(_first(r'bg-gray-800[^>]*>\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*<', b))
             match = JAV_CODE_RE.search(code)
@@ -1475,7 +1478,7 @@ class JableAdapter(Adapter):
                 title = slug.upper()
             thumb = _first(r'data-src="(https?://[^"]+)"', b)
             if not thumb:
-                cand_img = _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+                cand_img = _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b)
                 if cand_img and "placeholder" not in cand_img:
                     thumb = cand_img
             prev = _first(r'data-preview="(https?://[^"]+)"', b)
@@ -1735,7 +1738,7 @@ class JavHDAdapter(Adapter):
     name = "javhd"
     label = "JAVHD"
     category = "jav"
-    hosts = ("javhdporn.net", "dmm.co.jp", "javcdn.com", "pornfhd.com")
+    hosts = ("javhdporn.net", "dmm.co.jp", "javcdn.com", "pornfhd.com", "wp.com")
     quality = 0.9
     interval = 0.8
 
@@ -1761,22 +1764,25 @@ class JavHDAdapter(Adapter):
             end = starts[i + 1] if i + 1 < len(starts) else min(len(txt), pos + 4500)
             b = txt[pos:end]
             pid = _first(r'data-post-id="(\d+)"', b) or _first(r'id="post-(\d+)"', b)
-            href = _first(r'<a[^>]*href="(https?://www\.javhdporn\.net/video/[^"]+)"', b)
+            href = _first(r'<a[^>]*href="(https?://www\.javhdporn\.net/(?:v2/)?video/[^"]+)"', b)
             if not pid or not href or pid in seen:
                 continue
             seen.add(pid)
             title = _first(r'title="([^"]+)"', b) or _first(r'<header[^>]*>.*?<span[^>]*>([^<]+)<', b)
             thumb_cands = [
                 _first(r'data-thumbs=\'(https?://[^,\']+)', b),
-                _first(r'data-src="(https?://[^"]+)"', b),
-                _first(r'<img[^>]*src="(https?://[^"]+)"', b),
+                _first(r'<img[^>]*?\bdata-src="(https?://[^"]+)"', b),
+                _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b),
+                _first(r'<img[^>]*?\bdata-wpsrc="(https?://[^"]+)"', b),
             ]
             thumb = next((u for u in thumb_cands if u and "/404." not in u.lower()), "")
+            mediabook = _first(r'data-mediabook="(https?://[^"]+)"', b)
+            media = [_unescape(mediabook)] if mediabook.lower().endswith((".mp4", ".webm")) else []
             dur = _parse_duration(_first(r'class="duration"[^>]*>([^<]+)<', b))
             views = _to_int(_first(r'class="views"[^>]*>([^<]+)<', b))
             out.append(Item(
                 uid="javhd:" + pid, source=self.name, id=pid, category=self.category,
-                title=_clean(title), url=href, thumb=_unescape(thumb),
+                title=_clean(title), url=href, media=media, thumb=_unescape(thumb),
                 duration=dur, views=views, quality="HD",
             ))
         return out
@@ -1819,7 +1825,7 @@ class JavGGAdapter(Adapter):
             seen.add(href)
             slug = href.rstrip("/").rsplit("/", 1)[-1]
             title = _first(r'class="title"[^>]*><a[^>]*>([^<]+)<', b) or _first(r'alt="([^"]+)"', b)
-            thumb = _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+            thumb = _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b)
             studio = _clean(_first(r'<span class="year">([^<]+)<', b))
             snippet = _clean(_strip_tags(_first(r'class="contenido"[^>]*>(.*?)</div>', b)))[:320]
             out.append(Item(
@@ -1841,7 +1847,7 @@ class MrdsAdapter(Adapter):
     """每日大赛 (mrds66.com) — 中文热门视频/吃瓜/网红/Cos 聚合，支持关键词搜索与原生 /tag/ 标签直搜。"""
     name = "mrds"
     label = "每日大赛"
-    category = "creator"
+    category = "mrds"
     hosts = ("mrds66.com", "ljsjlr.cn")
     quality = 1.02
     interval = 0.7
@@ -2034,7 +2040,7 @@ class EroMeAdapter(Adapter):
                 continue
             seen.add(aid)
             title = _first(r'class="album-title"[^>]*>([^<]+)<', b) or _first(r'<img[^>]*alt="([^"]+)"', b)
-            thumb = _first(r'<img[^>]*data-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+            thumb = _first(r'<img[^>]*?\bdata-src="(https?://[^"]+)"', b) or _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b)
             views = _to_int(_first(r'album-bottom-views"[^>]*>.*?</svg>\s*([^<]+)<', b))
             n_vid = _first(r'album-videos"[^>]*>.*?</svg>\s*(\d+)', b)
             n_img = _first(r'album-images"[^>]*>.*?</svg>\s*(\d+)', b)
@@ -2093,16 +2099,23 @@ class KemonoBaseAdapter(Adapter):
 
             thumb = ""
             media = []
+            img_urls = []
             has_video = False
             for f in files:
                 path = str(f.get("path") or "")
                 ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-                if ext in ("jpg", "jpeg", "png", "webp", "gif") and not thumb:
-                    thumb = f"https://{self.img_host}/thumbnail/data{path}"
+                if ext in ("jpg", "jpeg", "png", "webp", "gif"):
+                    img_u = f"https://{self.img_host}/thumbnail/data{path}"
+                    if not thumb:
+                        thumb = img_u
+                    if len(img_urls) < 24:
+                        img_urls.append(img_u)
                 elif ext in ("mp4", "webm", "m4v", "mov"):
                     has_video = True
                     if len(media) < 2:
                         media.append(f"https://{self.site_host}/data{path}")
+            if not has_video and img_urls:
+                media = img_urls
 
             title = _clean(p.get("title") or "") or _clean(_strip_tags(p.get("substring") or "")) or f"{svc}/{user} #{pid}"
             snippet = _clean(_strip_tags(p.get("substring") or p.get("content") or ""))[:500]
@@ -2334,7 +2347,7 @@ class Rule34VideoAdapter(Adapter):
                 continue
             seen.add(vid)
             title = _first(r'title="([^"]+)"', b) or _first(r'alt="([^"]+)"', b)
-            thumb = _first(r'<img[^>]*data-original="(https?://[^"]+)"', b) or _first(r'<img[^>]*src="(https?://[^"]+)"', b)
+            thumb = _first(r'<img[^>]*?\bdata-original="(https?://[^"]+)"', b) or _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b)
             prev = _first(r'data-preview="(https?://[^"]+)"', b)
             dur = _parse_duration(_first(r'<div class="time">([^<]+)<', b))
             views = _to_int(_first(r'class="views"[^>]*>([^<]+)<', b))

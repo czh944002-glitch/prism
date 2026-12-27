@@ -2,24 +2,30 @@
 
 export const PRIMARY_CATEGORIES = [
   { id: "all", label: "全部分类" },
+  { id: "mrds", label: "每日大赛" },
   { id: "telegram", label: "纸飞机极搜" },
   { id: "creator", label: "创作者·Cos" },
   { id: "jav", label: "日韩·番号" },
   { id: "tube", label: "主流视频站" },
   { id: "anime3d", label: "3D·动漫" },
+  { id: "image", label: "图片专栏" },
 ];
 
 export const CATEGORY_LABELS = {
   all: "全部分类",
+  mrds: "每日大赛",
   telegram: "纸飞机极搜",
   creator: "创作者·Cos",
   jav: "日韩·番号",
   tube: "主流视频站",
   anime3d: "3D·动漫",
+  image: "图片专栏",
   web: "全网引擎",
 };
 
-export const CATEGORY_ORDER = ["telegram", "creator", "jav", "tube", "anime3d", "web"];
+export const CATEGORY_ORDER = ["mrds", "telegram", "creator", "jav", "tube", "anime3d", "web"];
+
+export const IMAGE_CAPABLE_SOURCES = new Set(["kemono", "coomer", "e621", "erome", "redgifs", "tg_jisou"]);
 
 export const SORT_OPTIONS = [
   { value: "relevance", label: "相关度优先" },
@@ -40,12 +46,13 @@ export const TG_TYPE_OPTIONS = [
 ];
 
 export const EXPLORE_TAGS = [
+  { label: "每日大赛·黑丝", q: "黑丝", cat: "mrds" },
   { label: "Cosplay", q: "cosplay", cat: "creator" },
+  { label: "画师图集", q: "cosplay", cat: "image" },
   { label: "中文字幕", q: "中文字幕", cat: "jav" },
   { label: "4K 精选", q: "4K", cat: "tube" },
   { label: "3D 动画", q: "3D animation", cat: "anime3d" },
   { label: "纸飞机资源", q: "合集", cat: "telegram" },
-  { label: "纯爱剧情", q: "剧情 中字", cat: "jav" },
 ];
 
 export const esc = (s) =>
@@ -264,8 +271,18 @@ export function normalizeItem(raw) {
         sub_zh: Boolean(a.sub_zh),
         duration: a.duration != null ? Number(a.duration) : null,
         tg_link: safeUrl(a.tg_link || a.tg_url || ""),
+        thumb_proxy: a.thumb_proxy || "",
       }))
     : [];
+
+  const thumbFallbacks = [];
+  const pushFb = (u) => {
+    if (u && u !== thumb && !thumbFallbacks.includes(u)) thumbFallbacks.push(u);
+  };
+  if (Array.isArray(raw.thumb_fallbacks)) {
+    for (const u of raw.thumb_fallbacks) pushFb(u);
+  }
+  for (const a of alts) pushFb(a.thumb_proxy);
 
   const subZh =
     raw.sub_zh === true ||
@@ -289,6 +306,7 @@ export function normalizeItem(raw) {
     url,
     embed,
     thumb_resolved: thumb,
+    thumb_fallbacks: thumbFallbacks,
     preview_resolved: preview,
     media_proxy: mediaProxy,
     tags,
@@ -323,6 +341,24 @@ export function hasPreview(it) {
   return Boolean(it && it.preview_resolved);
 }
 
+export function isImageItem(it) {
+  if (!it) return false;
+  return it.kind === "image" || it.kind === "photo";
+}
+
+export function getImageGallery(it) {
+  if (!it) return [];
+  const out = [];
+  const push = (u) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+  if (isImageItem(it) && Array.isArray(it.media_proxy)) {
+    for (const u of it.media_proxy) push(u);
+  }
+  if (!out.length && it.thumb_resolved) push(it.thumb_resolved);
+  return out;
+}
+
 export function isTextOnlyTgItem(it) {
   if (!it) return false;
   if (S.category === "telegram") return true;
@@ -331,6 +367,13 @@ export function isTextOnlyTgItem(it) {
 
 export function matchesClientFilters(it) {
   if (!it) return false;
+  const imgItem = isImageItem(it);
+  if (S.category === "image") {
+    if (!imgItem) return false;
+  } else if (S.category !== "telegram" && S.view !== "offline") {
+    // 视频类目下隐藏纯图片结果，统一分流至「图片专栏」并显示数量角标
+    if (imgItem) return false;
+  }
   const qf = S.quickFilters;
   if (qf.hd1080 && !isHd1080(it)) return false;
   if (qf.subZh && !hasZhSub(it)) return false;

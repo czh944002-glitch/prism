@@ -3,10 +3,12 @@
 import { PRISM_LOGO_SVG, icon } from "./icons.js";
 import {
   CATEGORY_LABELS,
+  IMAGE_CAPABLE_SOURCES,
   PRIMARY_CATEGORIES,
   S,
   TG_TYPE_OPTIONS,
   esc,
+  isImageItem,
   isTextOnlyTgItem,
   matchesClientFilters,
   normalizeItem,
@@ -61,6 +63,13 @@ import {
   openPlayer,
   syncPlayerFavState,
 } from "./player.js";
+import {
+  closeLightbox,
+  initLightbox,
+  isLightboxOpen,
+  openImageViewer,
+  syncLightboxFavState,
+} from "./lightbox.js";
 import { renderWelcomeCanvas } from "./welcome.js";
 
 const $ = (id) => document.getElementById(id);
@@ -98,12 +107,16 @@ function updateSearchPlaceholder() {
   const label = CATEGORY_LABELS[S.category] || "全网";
   if (S.category === "telegram") {
     input.placeholder = "在「纸飞机极搜」中搜索资源、频道、群组或关键词…";
+  } else if (S.category === "mrds") {
+    input.placeholder = "在「每日大赛」中搜索关键词或标签（如 黑丝 / Cos / 瓜）…";
+  } else if (S.category === "image") {
+    input.placeholder = "在「图片专栏」中搜索画师作品、写真图集、Cosplay 套图…";
   } else if (S.category === "jav") {
     input.placeholder = "输入番号（如 SSIS-001）、演员名或中文字幕关键词…";
   } else if (S.category !== "all") {
     input.placeholder = `在「${label}」中搜索关键词…`;
   } else {
-    input.placeholder = "搜片 / 番号 / Cos 创作者 / 纸飞机极搜…";
+    input.placeholder = "搜片 / 番号 / 每日大赛 / Cos 创作者 / 纸飞机极搜…";
   }
 }
 
@@ -167,7 +180,33 @@ function updateIntentPill(intent, tr) {
   pill.title = "";
 }
 
+function countImageItems() {
+  let n = 0;
+  for (const it of S.items.values()) {
+    if (isImageItem(it)) n++;
+  }
+  return n;
+}
+
+function updateImageTabBadge() {
+  const pill = document.querySelector('#catPills .cat-pill[data-cat="image"]');
+  if (!pill) return;
+  let badge = pill.querySelector(".cat-pill-badge");
+  const n = S.view === "welcome" ? 0 : countImageItems();
+  if (n > 0) {
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "cat-pill-badge";
+      pill.appendChild(badge);
+    }
+    badge.textContent = String(n);
+  } else if (badge) {
+    badge.remove();
+  }
+}
+
 function updateStreamMeta() {
+  updateImageTabBadge();
   const wrap = $("streamMeta");
   const textEl = $("streamMetaText");
   if (!wrap || !textEl) return;
@@ -262,6 +301,7 @@ function showResultsView() {
 const cardHooks = {
   onOpenDetail: (it) => openDetailDrawer(it),
   onPlay: (it) => openPlayer(it),
+  onViewImage: (it, idx) => openImageViewer(it, idx),
   onToggleFav: (it) => handleToggleFav(it),
   onToast: (msg, kind) => showToast(msg, kind),
 };
@@ -380,7 +420,26 @@ function renderAllCurrentItems() {
   tgList.appendChild(tgFrag);
 
   if (videoCount === 0 && tgCount === 0 && !S.streaming && !S.loading) {
-    if (S.items.size > 0) {
+    const hiddenImages = S.category !== "image" ? countImageItems() : 0;
+    if (hiddenImages > 0) {
+      const empty = $("emptyState");
+      if (empty) {
+        empty.style.display = "";
+        empty.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-state-ico">${icon("image", "icon icon-lg")}</div>
+            <h3>本轮命中了 ${hiddenImages} 条图片 / 图集</h3>
+            <p>纯图片结果已自动分流到「图片专栏」，以免混入视频列表。</p>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+              <button type="button" class="btn-primary" id="emptyGoImagesBtn">${icon("image", "icon icon-sm")}<span>前往图片专栏</span></button>
+            </div>
+          </div>
+        `;
+        empty.querySelector("#emptyGoImagesBtn")?.addEventListener("click", () => {
+          selectCategory("image", true);
+        });
+      }
+    } else if (S.items.size > 0) {
       renderEmptyState("当前筛选条件下无匹配结果", "已返回条目均被快捷条件或二次过滤隐藏，可清空筛选条件查看全部结果。", false);
     } else {
       renderEmptyState(
@@ -896,6 +955,10 @@ function selectCategory(catId, triggerIfActive = true) {
     for (const s of S.allSources) {
       if (s.enabled !== false) S.selectedSources.add(s.name);
     }
+  } else if (S.category === "image") {
+    for (const s of S.allSources) {
+      if (IMAGE_CAPABLE_SOURCES.has(s.name)) S.selectedSources.add(s.name);
+    }
   } else {
     for (const s of S.allSources) {
       if (s.category === S.category) S.selectedSources.add(s.name);
@@ -972,6 +1035,7 @@ async function handleToggleFav(it) {
       S.favItems = S.favItems.filter((x) => x.uid !== uid);
       syncCardFavState(uid, false);
       syncPlayerFavState(uid, false);
+      syncLightboxFavState(uid, false);
       refreshDetailFav(uid);
       renderFavsList($("favDrawerSearch")?.value.trim() || "");
       updateFavBadge();
@@ -984,6 +1048,7 @@ async function handleToggleFav(it) {
         S.favItems = [it, ...S.favItems.filter((x) => x.uid !== uid)];
         syncCardFavState(uid, true);
         syncPlayerFavState(uid, true);
+        syncLightboxFavState(uid, true);
         refreshDetailFav(uid);
         renderFavsList($("favDrawerSearch")?.value.trim() || "");
         updateFavBadge();
@@ -1068,9 +1133,14 @@ async function bootstrap() {
   initDrawers({
     onToggleFav: (it) => handleToggleFav(it),
     onOpenPlayer: (it, startSource) => openPlayer(it, startSource),
+    onOpenImageViewer: (it, idx) => openImageViewer(it, idx),
     onSearchQuery: (q) => submitSearch(q),
     onReloadFavs: () => reloadFavs(),
     onToast: (msg, kind) => showToast(msg, kind),
+  });
+
+  initLightbox({
+    onToggleFav: (it) => handleToggleFav(it),
   });
 
   initPlayer({
@@ -1284,6 +1354,7 @@ async function bootstrap() {
 
   // Global keyboard shortcuts (Ctrl+K / / / Esc)
   document.addEventListener("keydown", (e) => {
+    if (isLightboxOpen()) return;
     if (e.key === "Escape" && closeTopModal()) return;
     if (isPlayerOpen()) return;
     if (e.key === "Escape") {

@@ -1,7 +1,7 @@
 // Video Cards (16:9 Full-Bleed Cinema), TG Structured Rows & Warm Shimmer Skeletons
 
 import { COVER_FALLBACK_URI, icon } from "./icons.js";
-import { S, esc, fmtDur, fmtNum, needsTitleTranslation, shouldAutoTranslateCard } from "./state.js";
+import { S, esc, fmtDur, fmtNum, getImageGallery, isImageItem, needsTitleTranslation, shouldAutoTranslateCard } from "./state.js";
 import { openExternal, translateBatch, translateText } from "./api.js";
 
 const BATCH_SIZE = 16;
@@ -192,9 +192,11 @@ export function createVideoCard(it, hooks) {
   card.tabIndex = 0;
 
   const isFav = S.favs.has(it.uid);
-  const dur = fmtDur(it.duration);
+  const isImg = isImageItem(it);
+  const gallery = isImg ? getImageGallery(it) : [];
+  const dur = isImg ? "" : fmtDur(it.duration);
   const imgSrc = it.thumb_resolved || COVER_FALLBACK_URI;
-  const previewUrl = it.preview_resolved || "";
+  const previewUrl = isImg ? "" : (it.preview_resolved || "");
   const canTr = needsTitleTranslation(it.title);
   const cachedFromUid = S.translatedTitles.get(it.uid) || "";
   const cachedFromTitle = !cachedFromUid && it.title ? S.titleTrCache.get(String(it.title).trim()) || "" : "";
@@ -228,11 +230,24 @@ export function createVideoCard(it, hooks) {
       <img class="vcard-img" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="${esc(imgSrc)}" alt="">
       ${previewUrl ? `<video class="vcard-preview" muted loop playsinline preload="none"></video>` : ""}
       <span class="vcard-badge-bl">${buildBottomLeftBadge(it)}</span>
-      ${dur ? `<span class="vcard-badge-br">${esc(dur)}</span>` : ""}
-      <button type="button" class="vcard-play-btn act-play" title="桌面内置影院播放" aria-label="立即播放">
-        ${icon("play", "icon icon-sm")}
-        <span>播放</span>
-      </button>
+      ${
+        isImg
+          ? `<span class="vcard-badge-br is-img">${gallery.length > 1 ? `图集 · ${gallery.length}张` : "图片"}</span>`
+          : dur
+          ? `<span class="vcard-badge-br">${esc(dur)}</span>`
+          : ""
+      }
+      ${
+        isImg
+          ? `<button type="button" class="vcard-play-btn act-view-img" title="打开大图 / 图集预览" aria-label="查看大图">
+              ${icon("image", "icon icon-sm")}
+              <span>${gallery.length > 1 ? `看图 (${gallery.length})` : "看图"}</span>
+            </button>`
+          : `<button type="button" class="vcard-play-btn act-play" title="桌面内置影院播放" aria-label="立即播放">
+              ${icon("play", "icon icon-sm")}
+              <span>播放</span>
+            </button>`
+      }
       <div class="vcard-hover-actions${isFav ? " has-fav" : ""}">
         <button type="button" class="micro-btn act-fav${isFav ? " is-fav" : ""}" title="${isFav ? "取消收藏" : "加入收藏"}" aria-label="收藏">
           ${icon(isFav ? "starFilled" : "star", "icon icon-sm")}
@@ -259,9 +274,15 @@ export function createVideoCard(it, hooks) {
     </div>
   `;
 
-  // Graceful cover fallback — never expose broken image icon
+  // Graceful cover fallback — cycle through multi-source mirrors before placeholder
   const img = card.querySelector(".vcard-img");
+  const fallbacks = Array.isArray(it.thumb_fallbacks) ? it.thumb_fallbacks : [];
+  let fbIdx = 0;
   img.addEventListener("error", () => {
+    if (fbIdx < fallbacks.length) {
+      img.src = fallbacks[fbIdx++];
+      return;
+    }
     if (img.dataset.fbDone) return;
     img.dataset.fbDone = "1";
     img.src = COVER_FALLBACK_URI;
@@ -325,6 +346,13 @@ export function createVideoCard(it, hooks) {
       cleanupVideoPreview(video, track, fill);
     }
     hooks.onPlay?.(it);
+  });
+
+  const viewImgBtn = card.querySelector(".act-view-img");
+  viewImgBtn?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    hooks.onViewImage?.(it, 0);
   });
 
   const favBtn = card.querySelector(".act-fav");

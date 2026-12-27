@@ -585,9 +585,10 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
 
     def link(r):
         it = r.item
+        tp = ("/thumb?u=" + urllib.parse.quote(it.thumb, safe="") + "&s=" + urllib.parse.quote(it.source, safe="")) if it.thumb else ""
         return {"source": it.source, "source_name": STATE.adapters[it.source].label,
                 "url": it.url, "quality": it.quality, "sub_zh": r.sub_zh,
-                "duration": it.duration, "tg_link": it.tg_url}
+                "duration": it.duration, "tg_link": it.tg_url, "thumb_proxy": tp}
 
     merged = []
     for copies in groups.values():
@@ -620,8 +621,26 @@ def merge_items(per_source: dict[str, list[Candidate]], names: list[str], sort: 
             score = 0.0
             tier_rank = 0
         card = item.to_dict()
+        alt_links = [link(r) for r in copies[1:]]
+        # 主源无封面时自动借用同片其他源的封面，并保留备用封面列表供前端 onerror 自动切换
+        if not card.get("thumb_proxy"):
+            for r in copies[1:]:
+                if r.item.thumb:
+                    card["thumb"] = r.item.thumb
+                    card["thumb_proxy"] = "/thumb?u=" + urllib.parse.quote(r.item.thumb, safe="") + "&s=" + urllib.parse.quote(r.item.source, safe="")
+                    break
+        fallbacks: list[str] = []
+        primary_tp = card.get("thumb_proxy") or ""
+        for al in alt_links:
+            tp = al.get("thumb_proxy") or ""
+            if tp and tp != primary_tp and tp not in fallbacks:
+                fallbacks.append(tp)
+                if len(fallbacks) >= 4:
+                    break
         card.update(link(best), score=round(score, 2), match_reason=best.reason,
-                    alternatives=[link(r) for r in copies[1:]])
+                    alternatives=alt_links, thumb_fallbacks=fallbacks)
+        if primary_tp and not card.get("thumb_proxy"):
+            card["thumb_proxy"] = primary_tp
         order = {"latest": item.created or 0, "duration": item.duration or 0}
         primary = _rank(item) if sort == "hot" else order.get(sort, score)
         merged.append(((tier_rank, primary, score, rrf), card))
@@ -663,6 +682,9 @@ def _decode_item(js: str) -> dict | None:
         it = Item(**clean)
         if it.thumb:
             _register_thumb(it.source, it.thumb)
+        if it.kind in ("image", "photo"):
+            for m_url in it.media[:24]:
+                _register_thumb(it.source, m_url)
         return it.to_dict()
     except Exception:
         return None
@@ -701,6 +723,7 @@ _SEARCH_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name
 _BG_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prism-bg")
 _CODE_SOURCES = {"noodlemag", "pornhub", "xvideos", "xnxx", "xhamster", "eporner", "porntrex",
                  "web_search", "web_video"}
+_IMAGE_CAPABLE_SOURCES = frozenset({"kemono", "coomer", "e621", "erome", "redgifs", "tg_jisou"})
 
 # 缩略图安全白名单（记录各适配器真实返回的封面 URL）与内存 LRU 缓存
 _ALLOWED_THUMBS_LOCK = threading.Lock()
@@ -809,6 +832,8 @@ def _sources(qs, intent):
     selected = {n.strip() for n in qs.get("sources", "").split(",") if n.strip()}
     if selected == {"all"}:
         selected.clear()
+    if category == "image":
+        return [n for n in adapters if n in _IMAGE_CAPABLE_SOURCES and (not selected or n in selected)]
     if category != "all":
         return [n for n in adapters if adapters[n].category == category and (not selected or n in selected)]
     names = [n for n in adapters if n in selected] if selected else enabled
@@ -859,6 +884,8 @@ def search_events(qs: dict, stream: bool = True):
     yield "meta", meta
 
     tg_filter = (qs.get("tg_type") or qs.get("tg_filter") or "").strip().lower()
+    if zone == "image" and not tg_filter:
+        tg_filter = "photo"
     tg_pages = _number(qs, "tg_pages", 5)
     extra = {"tg_filter": tg_filter, "tg_pages": tg_pages, "tr": tr, "zone": zone, "match_mode": match_mode}
     key = (query, page, sort, tg_filter, tg_pages, auto, strict, match_mode, zone, tuple(names))
@@ -895,6 +922,8 @@ def search_events(qs: dict, stream: bool = True):
             if not it or it.uid in seen:
                 continue
             seen.add(it.uid)
+            if zone == "image" and it.kind not in ("image", "photo"):
+                continue
             candidate = _candidate(it, rank, ad.quality, intent, matchers, strict, zone=zone, match_mode=match_mode)
             if candidate:
                 if candidate.tier == 2:
@@ -939,6 +968,9 @@ def search_events(qs: dict, stream: bool = True):
                 for r in rows:
                     if r.item.thumb:
                         _register_thumb(r.item.source, r.item.thumb)
+                    if r.item.kind in ("image", "photo"):
+                        for m_url in r.item.media[:24]:
+                            _register_thumb(r.item.source, m_url)
                 if not offline and rows:
                     _BG_POOL.submit(persist_items, [r.item for r in rows])
                 pending_batch = (name, label, stats[name])

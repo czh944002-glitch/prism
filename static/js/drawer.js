@@ -1,11 +1,12 @@
 // Right Slide-Over Detail Drawer & Favorites Drawer
 
 import { COVER_FALLBACK_URI, icon } from "./icons.js";
-import { S, esc, fmtDate, fmtDur, fmtNum } from "./state.js";
+import { S, esc, fmtDate, fmtDur, fmtNum, getImageGallery, isImageItem } from "./state.js";
 import { openExternal, translateText } from "./api.js";
 
 function canDesktopPlay(it) {
   if (!it) return false;
+  if (isImageItem(it)) return false;
   const hasHttpUrl = Boolean(it.url && /^https?:\/\//i.test(it.url));
   const isPureTgText = it.category === "telegram" && !it.thumb_resolved && !it.embed && !it.preview_resolved;
   if (isPureTgText) return false;
@@ -88,9 +89,11 @@ function renderDetailContent(it) {
   if (!body) return;
 
   const isFav = S.favs.has(it.uid);
+  const isImg = isImageItem(it);
+  const gallery = isImg ? getImageGallery(it) : [];
   const imgSrc = it.thumb_resolved || COVER_FALLBACK_URI;
   const playable = canDesktopPlay(it);
-  const dur = fmtDur(it.duration);
+  const dur = isImg ? "" : fmtDur(it.duration);
   const views = it.views != null ? fmtNum(it.views) : "";
   const dateStr = fmtDate(it.created);
   const cachedZh = S.translatedTitles.get(it.uid) || "";
@@ -99,7 +102,12 @@ function renderDetailContent(it) {
 
   const kvItems = [
     { k: "来源站点", v: it.source_name || it.source || "—" },
-    { k: "画质 / 字幕", v: [it.quality || "默认", it.sub_zh ? "中文字幕" : ""].filter(Boolean).join(" · ") },
+    {
+      k: isImg ? "类型 / 分辨率" : "画质 / 字幕",
+      v: isImg
+        ? [gallery.length > 1 ? `图集 (${gallery.length} 张)` : "图片", it.width && it.height ? `${it.width}×${it.height}` : ""].filter(Boolean).join(" · ")
+        : [it.quality || "默认", it.sub_zh ? "中文字幕" : ""].filter(Boolean).join(" · "),
+    },
   ];
   if (dur) kvItems.push({ k: "时长", v: dur });
   if (views) kvItems.push({ k: it.category === "telegram" ? "浏览 / 订阅" : "播放量", v: views });
@@ -115,6 +123,10 @@ function renderDetailContent(it) {
           playable
             ? `<button type="button" class="detail-play-overlay" id="detailPlayBtn" title="桌面内置影院播放">
                 <span class="detail-play-circle">${icon("play", "icon icon-lg")}</span>
+              </button>`
+            : isImg && gallery.length > 0
+            ? `<button type="button" class="detail-play-overlay" id="detailViewImgBtn" title="打开大图 / 图集浏览器">
+                <span class="detail-play-circle">${icon("image", "icon icon-lg")}</span>
               </button>`
             : ""
         }
@@ -141,6 +153,15 @@ function renderDetailContent(it) {
               ${icon(it.tg_url && !it.url ? "send" : "externalLink", "icon icon-sm")}
               <span>${it.tg_url && !it.url ? "纸飞机直达" : "外部浏览器打开"}</span>
             </button>`
+          : isImg && gallery.length > 0
+          ? `<button type="button" class="btn-primary" id="detailViewImgBtn2">
+              ${icon("image", "icon icon-sm")}
+              <span>${gallery.length > 1 ? `浏览图集 (${gallery.length}张)` : "查看大图"}</span>
+            </button>
+            <button type="button" class="btn-secondary" id="detailOpenBtn">
+              ${icon(it.tg_url && !it.url ? "send" : "externalLink", "icon icon-sm")}
+              <span>${it.tg_url && !it.url ? "纸飞机直达" : "外部浏览器打开"}</span>
+            </button>`
           : `<button type="button" class="btn-primary" id="detailOpenBtn">
               ${icon(it.tg_url ? "send" : "externalLink", "icon icon-sm")}
               <span>${it.tg_url ? "纸飞机直达" : "外部浏览器打开"}</span>
@@ -162,6 +183,29 @@ function renderDetailContent(it) {
           : ""
       }
     </div>
+
+    ${
+      isImg && gallery.length > 1
+        ? `
+      <div class="alts-section">
+        <div class="alts-head">
+          <span>图集预览 (${gallery.length} 张)</span>
+          <span style="font-size:11px;color:var(--text-muted)">点击任意图片放大浏览</span>
+        </div>
+        <div class="detail-gallery-strip">
+          ${gallery
+            .slice(0, 16)
+            .map(
+              (u, i) => `
+            <button type="button" class="detail-gal-thumb" data-gal-idx="${i}" title="查看第 ${i + 1} 张">
+              <img loading="lazy" referrerpolicy="no-referrer" src="${esc(u)}" alt="">
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>`
+        : ""
+    }
 
     ${
       hasScore
@@ -247,9 +291,15 @@ function renderDetailContent(it) {
     }
   `;
 
-  // Cover error fallback
+  // Cover error fallback with multi-source mirrors
   const img = body.querySelector("#detailCoverImg");
+  const fallbacks = Array.isArray(it.thumb_fallbacks) ? it.thumb_fallbacks : [];
+  let fbIdx = 0;
   img?.addEventListener("error", () => {
+    if (fbIdx < fallbacks.length) {
+      img.src = fallbacks[fbIdx++];
+      return;
+    }
     if (img.dataset.fbDone) return;
     img.dataset.fbDone = "1";
     img.src = COVER_FALLBACK_URI;
@@ -305,6 +355,17 @@ function renderDetailContent(it) {
   });
   body.querySelector("#detailPlayBtn2")?.addEventListener("click", () => {
     hooksRef.onOpenPlayer?.(it);
+  });
+  body.querySelector("#detailViewImgBtn")?.addEventListener("click", () => {
+    hooksRef.onOpenImageViewer?.(it, 0);
+  });
+  body.querySelector("#detailViewImgBtn2")?.addEventListener("click", () => {
+    hooksRef.onOpenImageViewer?.(it, 0);
+  });
+  body.querySelectorAll(".detail-gal-thumb").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      hooksRef.onOpenImageViewer?.(it, Number(btn.dataset.galIdx) || 0);
+    });
   });
   body.querySelector("#detailSearchAuthorBtn")?.addEventListener("click", () => {
     if (!it.author) return;

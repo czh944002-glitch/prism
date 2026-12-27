@@ -521,6 +521,31 @@
     </div>
   </div>
 
+  <!-- Built-In Image & Multi-Attachment Gallery Lightbox Modal -->
+  <div class="modal-bg img-lightbox-modal" id="imageLightbox" role="dialog" aria-modal="true" aria-label="图片浏览">
+    <div class="img-lightbox-shell">
+      <div class="lb-topbar">
+        <div class="lb-title-wrap">
+          <div class="lb-title" id="lbTitle"></div>
+          <div class="lb-meta" id="lbMeta"></div>
+        </div>
+        <div class="lb-actions">
+          <span class="lb-counter" id="lbCounter">1 / 1</span>
+          <button type="button" class="cp-top-btn" id="lbZoomBtn" title="缩放图片" aria-label="缩放图片"></button>
+          <button type="button" class="cp-top-btn cp-fav-btn" id="lbFavBtn" title="收藏" aria-label="收藏"></button>
+          <button type="button" class="cp-top-btn cp-ext-btn" id="lbExtBtn" title="外部浏览器打开"></button>
+          <button type="button" class="cp-top-btn cp-close-btn" id="lbCloseBtn" title="关闭 (Esc)" aria-label="关闭"></button>
+        </div>
+      </div>
+      <div class="lb-stage" id="lbStage">
+        <button type="button" class="lb-nav lb-prev" id="lbPrevBtn" aria-label="上一张" hidden></button>
+        <img id="lbImg" class="lb-img" referrerpolicy="no-referrer" alt="">
+        <button type="button" class="lb-nav lb-next" id="lbNextBtn" aria-label="下一张" hidden></button>
+      </div>
+      <div class="lb-thumb-strip" id="lbThumbStrip" hidden></div>
+    </div>
+  </div>
+
   <!-- Toast Rack -->
   <div class="toast-rack" id="toastRack" aria-live="polite"></div>
 
