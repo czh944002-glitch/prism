@@ -896,11 +896,12 @@ def search_events(qs: dict, stream: bool = True):
     if zone == "image" and not tg_filter:
         tg_filter = "photo"
     tg_pages = _number(qs, "tg_pages", 5)
-    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages, "tr": tr, "zone": zone, "match_mode": match_mode}
+    fresh_req = qs.get("fresh") == "1"
+    extra = {"tg_filter": tg_filter, "tg_pages": tg_pages, "tr": tr, "zone": zone, "match_mode": match_mode, "fresh": fresh_req}
     key = (query, page, sort, tg_filter, tg_pages, auto, strict, match_mode, zone, tuple(names))
     ttl = float(STATE.cfg.get("cache_ttl", 300) or 0)
     cacheable = ttl > 0 and not offline and bool(names)
-    if cacheable and qs.get("fresh") != "1":
+    if cacheable and not fresh_req:
         with STATE.cache_lock:
             hit = STATE.cache.get(key)
         if hit and time.monotonic() - hit[0] < ttl:

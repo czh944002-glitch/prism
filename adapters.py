@@ -1784,6 +1784,18 @@ class JavHDAdapter(Adapter):
     def referer(self) -> str:
         return "https://www.javhdporn.net/"
 
+    def thumb_fallbacks(self, url: str) -> list[str]:
+        out: list[str] = []
+        if "pics.pornfhd.com/s/" in url:
+            rest = url.split("pics.pornfhd.com/s/", 1)[1]
+            out.append("https://i0.wp.com/pics.dmm.co.jp/" + rest)
+            out.append("https://pics.dmm.co.jp/" + rest)
+        elif "pics.dmm.co.jp/" in url and "wp.com/" not in url:
+            rest = url.split("pics.dmm.co.jp/", 1)[1]
+            out.append("https://pics.pornfhd.com/s/" + rest)
+            out.append("https://i0.wp.com/pics.dmm.co.jp/" + rest)
+        return out
+
     def _search_once(self, q: str, page: int) -> list[Item]:
         q = (q or "").strip() or "cosplay"
         self.limiter.throttle(self.name, self.interval)
@@ -1809,10 +1821,10 @@ class JavHDAdapter(Adapter):
             seen.add(pid)
             title = _first(r'title="([^"]+)"', b) or _first(r'<header[^>]*>.*?<span[^>]*>([^<]+)<', b)
             thumb_cands = [
-                _first(r'data-thumbs=\'(https?://[^,\']+)', b),
                 _first(r'<img[^>]*?\bdata-src="(https?://[^"]+)"', b),
                 _first(r'<img[^>]*?\bsrc="(https?://[^"]+)"', b),
                 _first(r'<img[^>]*?\bdata-wpsrc="(https?://[^"]+)"', b),
+                _first(r'data-thumbs=\'(https?://[^,\']+)', b),
             ]
             thumb = next((u for u in thumb_cands if u and "/404." not in u.lower()), "")
             mediabook = _first(r'data-mediabook="(https?://[^"]+)"', b)
@@ -2125,13 +2137,14 @@ class KemonoBaseAdapter(Adapter):
             return [url.replace("/banners/", "/icons/", 1)]
         return []
 
-    def _fetch_posts(self, q: str, page: int) -> list:
+    def _fetch_posts(self, q: str, page: int, fresh: bool = False) -> list:
         ckey = (q.casefold(), page)
         now = time.monotonic()
-        with self._resp_lock:
-            hit = self._resp_cache.get(ckey)
-            if hit and now - hit[0] < 90.0:
-                return hit[1]
+        if not fresh:
+            with self._resp_lock:
+                hit = self._resp_cache.get(ckey)
+                if hit and now - hit[0] < 90.0:
+                    return hit[1]
         params: dict = {"o": max(0, (page - 1) * 50)}
         if q:
             params["q"] = q
@@ -2156,7 +2169,8 @@ class KemonoBaseAdapter(Adapter):
 
     def search(self, q, page, sort, extra=None):
         q = (q or "").strip()
-        posts = self._fetch_posts(q, page)
+        fresh = bool((extra or {}).get("fresh"))
+        posts = self._fetch_posts(q, page, fresh=fresh)
         terms = [t.lstrip("@").casefold() for t in q.split()]
         out, seen = [], set()
         for p in posts if isinstance(posts, list) else []:

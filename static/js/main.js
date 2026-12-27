@@ -1214,6 +1214,7 @@ async function bootstrap() {
     ["searchIconSlot", "search", "icon icon-sm"],
     ["clearIconSlot", "x", "icon icon-sm"],
     ["trIconSlot", "languages", "icon icon-sm"],
+    ["refreshBtnIconSlot", "refresh", "icon icon-sm"],
     ["sortChevronSlot", "chevronDown", "icon icon-sm"],
     ["tgBtnIconSlot", "send", "icon icon-sm"],
     ["favBtnIconSlot", "star", "icon icon-sm"],
@@ -1349,6 +1350,34 @@ async function bootstrap() {
   $("sortSelect")?.addEventListener("change", (e) => {
     S.sort = e.target.value || "relevance";
     if (S.view !== "welcome" && (S.q || S.view === "offline")) runSearch(true);
+  });
+
+  $("refreshSearchBtn")?.addEventListener("click", () => {
+    const btn = $("refreshSearchBtn");
+    const qInputVal = ($("q")?.value || "").trim();
+    const targetQ = qInputVal || S.q;
+    if (!targetQ && S.view !== "offline") {
+      showToast("请先输入关键词再刷新");
+      $("q")?.focus();
+      return;
+    }
+    if (btn) {
+      btn.classList.add("is-spinning");
+      setTimeout(() => btn.classList.remove("is-spinning"), 650);
+    }
+    if (S.view === "offline") {
+      S.q = qInputVal;
+      runSearch(true);
+      showToast("已刷新本地离线索引");
+      return;
+    }
+    S.q = targetQ;
+    if (S.view === "welcome") S.view = "search";
+    const prevFresh = S.fresh;
+    S.fresh = true;
+    runSearch(true);
+    S.fresh = prevFresh;
+    showToast(`正在强制刷新「${S.q}」的最新结果…`);
   });
 
   $("tgBtn")?.addEventListener("click", openTgModal);

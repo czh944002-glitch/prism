@@ -295,6 +295,13 @@
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
+.icon-btn.is-spinning svg {
+  animation: prismSpin 600ms linear infinite;
+}
+@keyframes prismSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 
 .status-dot {
   width: 7px;
